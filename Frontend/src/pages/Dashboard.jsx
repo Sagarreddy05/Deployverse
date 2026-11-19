@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import {
     getProjects,
     createProject,
     deleteProject,
     getJenkinsStatus,
     getJenkinsHistory,
-    triggerJenkins
+    triggerJenkins,
+    getLogs,
+    getJenkinsStages
 } from "../services/api";
 
 import Sidebar     from "../components/Sidebar";
@@ -13,7 +15,7 @@ import Topbar      from "../components/Topbar";
 import PipelineViz from "../components/PipelineViz";
 import ProjectCard from "./Components/ProjectCard";
 
-/* ── Inline SVG icons ── */
+/* â”€â”€ Inline SVG icons â”€â”€ */
 const IcoPlus = () => (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
         <path d="M6 1v10M1 6h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
@@ -33,7 +35,38 @@ const IcoFolder = () => (
     </svg>
 );
 
-/* ── Helper: is message an error? ── */
+const IcoX = () => (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
+    </svg>
+);
+
+const IcoExternalLink = () => (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <path d="M5 2H2a1 1 0 00-1 1v7a1 1 0 001 1h7a1 1 0 001-1V7M7 1h4m0 0v4m0-4L5 7"
+              stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg>
+);
+
+/* â”€â”€ Stage status dot â”€â”€ */
+const StageDot = ({ status }) => {
+    const color =
+        status === "SUCCESS"    ? "#22c55e" :
+        status === "FAILED"     ? "#ef4444" :
+        status === "IN_PROGRESS"? "#f59e0b" :
+        status === "SKIPPED"    ? "#6b7280" : "#6b7280";
+    return (
+        <span style={{
+            display: "inline-block", width: 8, height: 8,
+            borderRadius: "50%", backgroundColor: color,
+            flexShrink: 0,
+            boxShadow: status === "IN_PROGRESS" ? `0 0 6px ${color}` : "none",
+            animation: status === "IN_PROGRESS" ? "pulse 1.2s ease-in-out infinite" : "none"
+        }} />
+    );
+};
+
+/* â”€â”€ Helper: is message an error? â”€â”€ */
 const isError = (msg) => {
     if (!msg) return false;
     const l = msg.toLowerCase();
@@ -44,7 +77,7 @@ const isError = (msg) => {
 
 function Dashboard({ user, onLogout }) {
 
-    /* ── State ── */
+    /* â”€â”€ State â”€â”€ */
     const [projects,       setProjects]       = useState([]);
     const [showForm,       setShowForm]       = useState(false);
     const [name,           setName]           = useState("");
@@ -57,7 +90,23 @@ function Dashboard({ user, onLogout }) {
     const [jenkinsHistory, setJenkinsHistory] = useState([]);
     const [jenkinsError,   setJenkinsError]   = useState("");
 
-    /* ── Data loaders ── */
+    // Live logs state
+    const [showLogs,     setShowLogs]     = useState(false);
+    const [buildLogs,    setBuildLogs]    = useState("");
+    const [logsLoading,  setLogsLoading]  = useState(false);
+    const [pipelineStages, setPipelineStages] = useState([]);
+
+    const logsEndRef = useRef(null);
+    const pollRef    = useRef(null);
+
+    /* â”€â”€ Auto-scroll logs â”€â”€ */
+    useEffect(() => {
+        if (showLogs && logsEndRef.current) {
+            logsEndRef.current.scrollIntoView({ behavior: "smooth" });
+        }
+    }, [buildLogs, showLogs]);
+
+    /* â”€â”€ Load Jenkins data â”€â”€ */
     const loadJenkinsData = async () => {
         try {
             const [statusData, historyData] = await Promise.all([
@@ -72,6 +121,40 @@ function Dashboard({ user, onLogout }) {
         }
     };
 
+    /* â”€â”€ Load build logs and stages â”€â”€ */
+    const loadLogs = async (buildNum = "lastBuild") => {
+        setLogsLoading(true);
+        try {
+            const [logsData, stagesData] = await Promise.all([
+                getLogs(buildNum),
+                getJenkinsStages(buildNum)
+            ]);
+            setBuildLogs(logsData.logs || "");
+            setPipelineStages(stagesData.stages || []);
+        } catch {
+            /* non-fatal */
+        } finally {
+            setLogsLoading(false);
+        }
+    };
+
+    /* â”€â”€ Fast polling (5 s) while a build is running â”€â”€ */
+    const startFastPoll = () => {
+        if (pollRef.current) clearInterval(pollRef.current);
+        pollRef.current = setInterval(async () => {
+            await loadJenkinsData();
+            await loadLogs();
+            // Stop fast poll when build finishes
+            setJenkinsBuild(prev => {
+                if (prev && !prev.building) {
+                    clearInterval(pollRef.current);
+                    pollRef.current = null;
+                }
+                return prev;
+            });
+        }, 5000);
+    };
+
     const loadProjects = async () => {
         try {
             const data = await getProjects(user.id);
@@ -83,17 +166,27 @@ function Dashboard({ user, onLogout }) {
 
     useEffect(() => { loadProjects(); }, [user.id]);
 
+    /* â”€â”€ 15-second steady-state poll â”€â”€ */
     useEffect(() => {
         loadJenkinsData();
         const id = setInterval(loadJenkinsData, 15000);
-        return () => clearInterval(id);
+        return () => { clearInterval(id); if (pollRef.current) clearInterval(pollRef.current); };
     }, []);
 
-    /* ── Derived stats from real data ── */
+    /* â”€â”€ Start fast poll when build begins running â”€â”€ */
+    useEffect(() => {
+        if (jenkinsBuild?.building && !pollRef.current) {
+            startFastPoll();
+            if (showLogs) loadLogs();
+        }
+    }, [jenkinsBuild?.building]);
+
+    /* â”€â”€ Derived stats â”€â”€ */
     const successBuilds = jenkinsHistory.filter(b => b.result === "SUCCESS").length;
     const failedBuilds  = jenkinsHistory.filter(b => b.result === "FAILURE").length;
+    const deployUrl     = jenkinsBuild?.deployUrl || null;
 
-    /* ── Handlers ── */
+    /* â”€â”€ Handlers â”€â”€ */
     const handleAddProject = async (event) => {
         event.preventDefault();
         setMessage("");
@@ -118,16 +211,23 @@ function Dashboard({ user, onLogout }) {
         }
     };
 
-    // handleDeploy receives the specific project being deployed
     const handleDeploy = async (project) => {
         try {
-            setMessage(`Triggering Jenkins pipeline for "${project.name}"…`);
+            setMessage(`Triggering Jenkins pipeline for "${project.name}"â€¦`);
+            setBuildLogs("");
+            setPipelineStages([]);
+            setShowLogs(true);
             const data = await triggerJenkins(project);
             const msg = data.running
-                ? `A build is already in progress. Check Pipelines for status.`
+                ? `A build is already in progress. Showing logs below.`
                 : (data.message || "Jenkins pipeline triggered successfully.");
             setMessage(msg);
-            setTimeout(loadJenkinsData, 3000);
+            // Start fast poll and immediately fetch logs
+            setTimeout(async () => {
+                await loadJenkinsData();
+                await loadLogs();
+                startFastPoll();
+            }, 3000);
         } catch (error) {
             setMessage(error.message || "Unable to connect to Jenkins.");
         }
@@ -142,6 +242,22 @@ function Dashboard({ user, onLogout }) {
             setMessage(error.message);
         }
     };
+
+    /* â”€â”€ Build status color helpers â”€â”€ */
+    const buildResultColor = (result) =>
+        result === "SUCCESS" ? "#22c55e" :
+        result === "FAILURE" ? "#ef4444" :
+        result === "RUNNING" ? "#f59e0b" : "#94a3b8";
+
+    const buildResultBg = (result) =>
+        result === "SUCCESS" ? "rgba(34,197,94,0.08)" :
+        result === "FAILURE" ? "rgba(239,68,68,0.08)" :
+        result === "RUNNING" ? "rgba(245,158,11,0.08)" : "rgba(148,163,184,0.08)";
+
+    const buildResultBorder = (result) =>
+        result === "SUCCESS" ? "rgba(34,197,94,0.25)" :
+        result === "FAILURE" ? "rgba(239,68,68,0.25)" :
+        result === "RUNNING" ? "rgba(245,158,11,0.25)" : "rgba(148,163,184,0.25)";
 
     return (
         <div className="app-layout">
@@ -158,7 +274,7 @@ function Dashboard({ user, onLogout }) {
                 {/* Content */}
                 <main className="dash-content">
 
-                    {/* ══ HERO ══════════════════════════════════════════════ */}
+                    {/* â•â• HERO â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     <section className="dash-hero" aria-label="Dashboard overview">
 
                         <div className="hero-kicker" aria-hidden="true">
@@ -174,7 +290,7 @@ function Dashboard({ user, onLogout }) {
                         <p className="hero-sub">
                             Build, deploy, and monitor applications through an
                             automated CI/CD workflow powered by Jenkins, Docker,
-                            Kubernetes, and AWS EC2.
+                            and Kubernetes.
                         </p>
 
                         <div className="hero-actions">
@@ -188,8 +304,11 @@ function Dashboard({ user, onLogout }) {
                                 Deploy Project
                             </button>
 
-                            <button className="btn-outline" onClick={loadJenkinsData}>
-                                View Pipeline
+                            <button className="btn-outline" onClick={() => {
+                                setShowLogs(true);
+                                loadLogs();
+                            }}>
+                                View Logs
                                 <IcoArrowRight aria-hidden="true" />
                             </button>
                         </div>
@@ -197,7 +316,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* ══ STATS — real data from backend ════════════════════ */}
+                    {/* â•â• STATS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     <section className="stats-strip" aria-label="Key statistics">
 
                         <div className="stat-cell">
@@ -231,7 +350,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* ══ ADD PROJECT PANEL ═════════════════════════════════ */}
+                    {/* â•â• ADD PROJECT PANEL â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     {showForm && (
                         <div
                             className="add-panel"
@@ -249,7 +368,7 @@ function Dashboard({ user, onLogout }) {
                                     onClick={() => setShowForm(false)}
                                     aria-label="Close panel"
                                 >
-                                    ×
+                                    Ã—
                                 </button>
                             </div>
 
@@ -313,7 +432,7 @@ function Dashboard({ user, onLogout }) {
                                             className="btn-primary"
                                             disabled={loading}
                                         >
-                                            {loading ? "Adding…" : "Add Project"}
+                                            {loading ? "Addingâ€¦" : "Add Project"}
                                         </button>
                                     </div>
 
@@ -323,7 +442,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* ══ NOTIFICATION ══════════════════════════════════════ */}
+                    {/* â•â• NOTIFICATION â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     {message && (
                         <div
                             className={`notify ${isError(message) ? "err" : "ok"}`}
@@ -331,57 +450,255 @@ function Dashboard({ user, onLogout }) {
                             aria-live="polite"
                         >
                             <span aria-hidden="true">
-                                {isError(message) ? "✕" : "✓"}
+                                {isError(message) ? "âœ•" : "âœ“"}
                             </span>
                             {message}
                         </div>
                     )}
 
 
-                    {/* ══ JENKINS STATUS BANNER ═════════════════════════════ */}
+                    {/* â•â• JENKINS STATUS BANNER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     {(jenkinsBuild || jenkinsError) && (
                         <div style={{
                             padding: "0.75rem 1rem",
                             borderRadius: "8px",
                             background: jenkinsError
                                 ? "rgba(239,68,68,0.08)"
-                                : jenkinsBuild?.result === "SUCCESS"
-                                    ? "rgba(34,197,94,0.08)"
-                                    : jenkinsBuild?.result === "FAILURE"
-                                        ? "rgba(239,68,68,0.08)"
-                                        : "rgba(245,158,11,0.08)",
-                            border: `1px solid ${jenkinsError ? "rgba(239,68,68,0.25)"
-                                : jenkinsBuild?.result === "SUCCESS" ? "rgba(34,197,94,0.25)"
-                                : jenkinsBuild?.result === "FAILURE" ? "rgba(239,68,68,0.25)"
-                                : "rgba(245,158,11,0.25)"}`,
+                                : buildResultBg(jenkinsBuild?.result),
+                            border: `1px solid ${jenkinsError
+                                ? "rgba(239,68,68,0.25)"
+                                : buildResultBorder(jenkinsBuild?.result)}`,
                             fontSize: "0.82rem",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "0.8rem",
+                            marginBottom: "1rem",
+                            flexWrap: "wrap",
+                        }}>
+                            {jenkinsError ? (
+                                <span style={{ color: "#ef4444" }}>âš  Jenkins: {jenkinsError}</span>
+                            ) : (
+                                <span>
+                                    Jenkins Build{" "}
+                                    <strong>#{jenkinsBuild.number}</strong>
+                                    {" â€” "}
+                                    <span style={{
+                                        color: buildResultColor(jenkinsBuild.result),
+                                        fontWeight: 700,
+                                    }}>
+                                        {jenkinsBuild.building ? "Runningâ€¦" : (jenkinsBuild.result || "Unknown")}
+                                    </span>
+                                    {jenkinsBuild.projectType && (
+                                        <span style={{ color: "#94a3b8", marginLeft: "0.5rem" }}>
+                                            [{jenkinsBuild.projectType}]
+                                        </span>
+                                    )}
+                                </span>
+                            )}
+                            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                                {jenkinsBuild?.building && (
+                                    <span style={{
+                                        fontSize: "0.72rem", color: "#f59e0b",
+                                        animation: "pulse 1.2s ease-in-out infinite"
+                                    }}>âŸ³ Buildingâ€¦</span>
+                                )}
+                                <button
+                                    onClick={() => { setShowLogs(!showLogs); if (!showLogs) loadLogs(); }}
+                                    style={{
+                                        background: "rgba(255,255,255,0.08)",
+                                        border: "1px solid rgba(255,255,255,0.12)",
+                                        borderRadius: "4px", padding: "0.2rem 0.5rem",
+                                        color: "#e2e8f0", cursor: "pointer", fontSize: "0.75rem"
+                                    }}
+                                >
+                                    {showLogs ? "Hide Logs" : "Show Logs"}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+
+                    {/* â•â• DEPLOY URL BANNER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {deployUrl && deployUrl !== "not deployed" && (
+                        <div style={{
+                            padding: "0.75rem 1rem",
+                            borderRadius: "8px",
+                            background: "rgba(34,197,94,0.06)",
+                            border: "1px solid rgba(34,197,94,0.3)",
+                            fontSize: "0.84rem",
                             display: "flex",
                             alignItems: "center",
                             gap: "0.8rem",
                             marginBottom: "1rem",
                         }}>
-                            {jenkinsError ? (
-                                <span style={{ color: "#ef4444" }}>⚠ Jenkins: {jenkinsError}</span>
-                            ) : (
-                                <span>
-                                    Jenkins Build{" "}
-                                    <strong>#{jenkinsBuild.number}</strong>
-                                    {" — "}
-                                    <span style={{
-                                        color: jenkinsBuild.result === "SUCCESS" ? "#22c55e"
-                                             : jenkinsBuild.result === "FAILURE" ? "#ef4444"
-                                             : "#f59e0b",
-                                        fontWeight: 700,
-                                    }}>
-                                        {jenkinsBuild.building ? "Running…" : (jenkinsBuild.result || "Unknown")}
+                            <span style={{ color: "#22c55e", fontWeight: 700, fontSize: "1rem" }}>âœ“</span>
+                            <div>
+                                <div style={{ color: "#94a3b8", fontSize: "0.72rem", marginBottom: "0.2rem" }}>
+                                    APPLICATION DEPLOYED
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                                    <span style={{ color: "#e2e8f0" }}>Live URL:</span>
+                                    <a
+                                        href={deployUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        style={{
+                                            color: "#38bdf8",
+                                            textDecoration: "none",
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: "0.3rem",
+                                            fontFamily: "monospace",
+                                        }}
+                                    >
+                                        {deployUrl} <IcoExternalLink />
+                                    </a>
+                                    <span style={{ color: "#6b7280", fontSize: "0.72rem" }}>
+                                        (or run: minikube service {jenkinsBuild?.repoShort?.split("/")[1]} --url)
                                     </span>
-                                </span>
-                            )}
+                                </div>
+                                {jenkinsBuild?.imageName && (
+                                    <div style={{ color: "#6b7280", fontSize: "0.72rem", marginTop: "0.2rem" }}>
+                                        Image: <code style={{ color: "#94a3b8" }}>{jenkinsBuild.imageName}</code>
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     )}
 
 
-                    {/* ══ PROJECTS ══════════════════════════════════════════ */}
+                    {/* â•â• PIPELINE STAGE TRACKER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {pipelineStages.length > 0 && (
+                        <div style={{
+                            background: "rgba(255,255,255,0.03)",
+                            border: "1px solid rgba(255,255,255,0.08)",
+                            borderRadius: "8px",
+                            padding: "0.75rem 1rem",
+                            marginBottom: "1rem",
+                            fontSize: "0.8rem",
+                        }}>
+                            <div style={{ color: "#94a3b8", marginBottom: "0.5rem", fontSize: "0.72rem" }}>
+                                PIPELINE STAGES
+                            </div>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                                {pipelineStages.map((s, i) => (
+                                    <div key={i} style={{
+                                        display: "flex", alignItems: "center", gap: "0.4rem",
+                                        background: "rgba(255,255,255,0.05)",
+                                        border: "1px solid rgba(255,255,255,0.08)",
+                                        borderRadius: "4px", padding: "0.2rem 0.5rem",
+                                        color: s.status === "SUCCESS" ? "#22c55e" :
+                                               s.status === "FAILED"  ? "#ef4444" :
+                                               s.status === "IN_PROGRESS" ? "#f59e0b" : "#6b7280"
+                                    }}>
+                                        <StageDot status={s.status} />
+                                        <span>{s.name}</span>
+                                        {s.duration && (
+                                            <span style={{ color: "#6b7280", fontSize: "0.68rem" }}>
+                                                ({(s.duration / 1000).toFixed(1)}s)
+                                            </span>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+
+                    {/* â•â• LIVE BUILD LOGS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {showLogs && (
+                        <div style={{
+                            background: "#0d1117",
+                            border: "1px solid rgba(255,255,255,0.1)",
+                            borderRadius: "8px",
+                            padding: "0",
+                            marginBottom: "1.5rem",
+                            overflow: "hidden",
+                        }}>
+                            {/* Log header */}
+                            <div style={{
+                                display: "flex", alignItems: "center",
+                                justifyContent: "space-between",
+                                padding: "0.5rem 0.75rem",
+                                borderBottom: "1px solid rgba(255,255,255,0.08)",
+                                background: "rgba(255,255,255,0.03)",
+                            }}>
+                                <span style={{ color: "#94a3b8", fontSize: "0.75rem", fontWeight: 600 }}>
+                                    BUILD CONSOLE OUTPUT
+                                    {jenkinsBuild?.number && ` â€” Build #${jenkinsBuild.number}`}
+                                    {jenkinsBuild?.building && (
+                                        <span style={{ color: "#f59e0b", marginLeft: "0.5rem" }}>â— LIVE</span>
+                                    )}
+                                </span>
+                                <div style={{ display: "flex", gap: "0.4rem" }}>
+                                    <button
+                                        onClick={() => loadLogs()}
+                                        title="Refresh logs"
+                                        style={{
+                                            background: "rgba(255,255,255,0.06)",
+                                            border: "1px solid rgba(255,255,255,0.1)",
+                                            borderRadius: "4px", padding: "0.15rem 0.4rem",
+                                            color: "#e2e8f0", cursor: "pointer", fontSize: "0.72rem"
+                                        }}
+                                    >
+                                        â†º Refresh
+                                    </button>
+                                    <button
+                                        onClick={() => setShowLogs(false)}
+                                        title="Close logs"
+                                        style={{
+                                            background: "transparent",
+                                            border: "none", cursor: "pointer",
+                                            color: "#6b7280", display: "flex", alignItems: "center"
+                                        }}
+                                    >
+                                        <IcoX />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Log body */}
+                            <div style={{
+                                height: "320px", overflowY: "auto",
+                                padding: "0.75rem",
+                                fontFamily: "'JetBrains Mono', 'Cascadia Code', monospace",
+                                fontSize: "0.72rem",
+                                lineHeight: 1.6,
+                                color: "#c9d1d9",
+                                whiteSpace: "pre-wrap",
+                                wordBreak: "break-word",
+                            }}>
+                                {logsLoading && !buildLogs ? (
+                                    <span style={{ color: "#6b7280" }}>Loading console outputâ€¦</span>
+                                ) : buildLogs ? (
+                                    <>
+                                        {buildLogs
+                                            .split("\n")
+                                            .map((line, i) => {
+                                                const isStage  = line.includes("STAGE") && line.includes("===");
+                                                const isOk     = line.includes("âœ…") || line.includes("DEPLOYED") || line.includes("SUCCEEDED");
+                                                const isFail   = line.includes("âŒ") || line.includes("FAILED") || line.includes("ERROR");
+                                                const isWarn   = line.includes("âš ") || line.includes("WARNING");
+                                                const color    = isOk ? "#22c55e" : isFail ? "#ef4444" : isWarn ? "#f59e0b" : isStage ? "#38bdf8" : "inherit";
+                                                return (
+                                                    <div key={i} style={{ color }}>
+                                                        {line}
+                                                    </div>
+                                                );
+                                            })
+                                        }
+                                        <div ref={logsEndRef} />
+                                    </>
+                                ) : (
+                                    <span style={{ color: "#6b7280" }}>No logs yet. Trigger a build to see output.</span>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+
+                    {/* â•â• PROJECTS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     <section className="projects-section" aria-label="Your projects">
                         <div className="sec-head">
                             <div className="sec-head-left">
@@ -440,7 +757,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* ══ PIPELINE ══════════════════════════════════════════ */}
+                    {/* â•â• PIPELINE â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
                     <PipelineViz build={jenkinsBuild} />
 
                 </main>

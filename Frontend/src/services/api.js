@@ -141,3 +141,18 @@ export const triggerJenkins = async (project) => {
 
     return data;
 };
+
+// getLogs fetches Jenkins console text for a specific build.
+// build can be "lastBuild" (default) or a build number string.
+export const getLogs = async (build = "lastBuild") => {
+    const response = await fetch(`${API_URL}/api/jenkins/logs?build=${build}`);
+    const data = await response.json().catch(() => ({ logs: "" }));
+    return data;
+};
+
+// getJenkinsStages fetches pipeline stage results for visualization.
+export const getJenkinsStages = async (build = "lastBuild") => {
+    const response = await fetch(`${API_URL}/api/jenkins/stages?build=${build}`);
+    const data = await response.json().catch(() => ({ stages: [] }));
+    return data;
+};

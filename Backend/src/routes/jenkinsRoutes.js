@@ -307,6 +307,14 @@ router.get("/status", async (req, res) => {
 
         const build = await response.json();
 
+        // Parse deploy URL from currentBuild.description set in Jenkinsfile Report stage
+        // Format: "repo=X | type=Y | image=Z | url=http://..."
+        const description  = build.description || '';
+        const urlMatch     = description.match(/url=([^\s|]+)/);
+        const imageMatch   = description.match(/image=([^\s|]+)/);
+        const typeMatch    = description.match(/type=([^\s|]+)/);
+        const repoMatch    = description.match(/repo=([^\s|]+)/);
+
         return res.json({
             status: "success",
             build: {
@@ -316,7 +324,12 @@ router.get("/status", async (req, res) => {
                 timestamp:   build.timestamp,
                 url:         build.url,
                 displayName: build.displayName,
-                duration:    build.duration
+                duration:    build.duration,
+                description: description,
+                deployUrl:   urlMatch   ? urlMatch[1]   : null,
+                imageName:   imageMatch ? imageMatch[1] : null,
+                projectType: typeMatch  ? typeMatch[1]  : null,
+                repoShort:   repoMatch  ? repoMatch[1]  : null
             }
         });
 
@@ -365,7 +378,9 @@ router.get("/history", async (req, res) => {
             timestamp:   build.timestamp,
             url:         build.url,
             displayName: build.displayName,
-            duration:    build.duration
+            duration:    build.duration,
+            description: build.description || '',
+            deployUrl:   (build.description || '').match(/url=([^\s|]+)/)?.[1] || null
         }));
 
         return res.json({
@@ -434,6 +449,81 @@ router.get("/connection", async (req, res) => {
             status: "error",
             message: `Cannot reach Jenkins at ${config.baseUrl}: ${error.message}`
         });
+    }
+});
+
+// ── GET /api/jenkins/logs?build=last (or ?build=N) ───────────────────────────
+// Proxies Jenkins console text so the frontend can display live build logs
+// without exposing Jenkins credentials to the browser.
+// ?build defaults to "lastBuild".
+router.get("/logs", async (req, res) => {
+    let config;
+    try { config = getJenkinsConfig(); } catch (e) {
+        return res.status(500).json({ status: "error", message: e.message });
+    }
+
+    const { baseUrl, jobPath, headers } = config;
+    const buildNum = req.query.build || "lastBuild";
+
+    try {
+        const response = await fetch(
+            `${baseUrl}/${jobPath}/${buildNum}/consoleText`,
+            { headers, signal: AbortSignal.timeout(15000) }
+        );
+
+        if (response.status === 404) {
+            return res.json({ status: "success", logs: "No build found.", build: buildNum });
+        }
+
+        if (!response.ok) {
+            return res.status(502).json({
+                status: "error",
+                message: `Jenkins console request failed (${response.status})`
+            });
+        }
+
+        const text = await response.text();
+        return res.json({ status: "success", logs: text, build: buildNum });
+
+    } catch (error) {
+        return res.status(502).json({ status: "error", message: error.message });
+    }
+});
+
+// ── GET /api/jenkins/stages?build=last (or ?build=N) ─────────────────────────
+// Returns workflow stage results via Jenkins wfapi for pipeline visualisation.
+router.get("/stages", async (req, res) => {
+    let config;
+    try { config = getJenkinsConfig(); } catch (e) {
+        return res.status(500).json({ status: "error", message: e.message });
+    }
+
+    const { baseUrl, jobPath, headers } = config;
+    const buildNum = req.query.build || "lastBuild";
+
+    try {
+        const response = await fetch(
+            `${baseUrl}/${jobPath}/${buildNum}/wfapi/describe`,
+            { headers, signal: AbortSignal.timeout(15000) }
+        );
+
+        if (!response.ok) {
+            // wfapi may not be installed; fall back gracefully
+            return res.json({ status: "success", stages: [], build: buildNum });
+        }
+
+        const data = await response.json();
+        const stages = (data.stages || []).map(s => ({
+            name:      s.name,
+            status:    s.status,
+            duration:  s.durationMillis,
+            startTime: s.startTimeMillis
+        }));
+
+        return res.json({ status: "success", stages, build: buildNum });
+
+    } catch (error) {
+        return res.json({ status: "success", stages: [], build: buildNum });
     }
 });
 
