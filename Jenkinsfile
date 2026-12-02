@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 //  DeployVerse -- Jenkinsfile
 //  Declarative Pipeline for CI/CD
 //
@@ -39,6 +39,11 @@ pipeline {
             name: 'BRANCH',
             defaultValue: 'main',
             description: 'Git branch to build'
+        )
+        string(
+            name: 'TARGET_DIR',
+            defaultValue: '.',
+            description: 'Subdirectory within the repo to build (use "." for the root)'
         )
     }
 
@@ -96,23 +101,45 @@ pipeline {
                 echo "=========================================="
                 echo " STAGE 2: Detect Project Type"
                 echo " Repository : ${params.REPO_URL}"
+                echo " Target Dir : ${params.TARGET_DIR}"
                 echo "=========================================="
 
                 script {
-                    def hasDockerfile   = fileExists('Dockerfile')
-                    def hasRootPkg      = fileExists('package.json')
-                    def hasBackendPkg   = fileExists('Backend/package.json')
-                    def hasFrontendPkg  = fileExists('Frontend/package.json')
-                    def hasFrontendDf   = fileExists('Frontend/Dockerfile')
-                    def hasBackendDf    = fileExists('Backend/Dockerfile')
-                    def hasPomXml       = fileExists('pom.xml')
-                    def hasGradleBuild  = fileExists('build.gradle')
-                    def hasRequirements = fileExists('requirements.txt')
-                    def hasSetupPy      = fileExists('setup.py')
-                    def hasPyproject    = fileExists('pyproject.toml')
-                    def hasManagePy     = fileExists('manage.py')   // Django
+                    // Resolve the target directory (default to '.' = workspace root)
+                    def targetDir = (params.TARGET_DIR ?: '.').trim()
+                    if (targetDir == '' || targetDir == '/') targetDir = '.'
+                    env.DV_TARGET_DIR = targetDir
 
-                    echo "File probes:"
+                    // Run all file probes inside the target directory
+                    def hasDockerfile   = false
+                    def hasRootPkg      = false
+                    def hasBackendPkg   = false
+                    def hasFrontendPkg  = false
+                    def hasFrontendDf   = false
+                    def hasBackendDf    = false
+                    def hasPomXml       = false
+                    def hasGradleBuild  = false
+                    def hasRequirements = false
+                    def hasSetupPy      = false
+                    def hasPyproject    = false
+                    def hasManagePy     = false
+
+                    dir(targetDir) {
+                        hasDockerfile   = fileExists('Dockerfile')
+                        hasRootPkg      = fileExists('package.json')
+                        hasBackendPkg   = fileExists('Backend/package.json')
+                        hasFrontendPkg  = fileExists('Frontend/package.json')
+                        hasFrontendDf   = fileExists('Frontend/Dockerfile')
+                        hasBackendDf    = fileExists('Backend/Dockerfile')
+                        hasPomXml       = fileExists('pom.xml')
+                        hasGradleBuild  = fileExists('build.gradle')
+                        hasRequirements = fileExists('requirements.txt')
+                        hasSetupPy      = fileExists('setup.py')
+                        hasPyproject    = fileExists('pyproject.toml')
+                        hasManagePy     = fileExists('manage.py')
+                    }
+
+                    echo "File probes (in ${targetDir}):"
                     echo "  Dockerfile        : ${hasDockerfile}"
                     echo "  package.json      : ${hasRootPkg}"
                     echo "  Backend/pkg.json  : ${hasBackendPkg}"
@@ -143,7 +170,8 @@ pipeline {
                     } else if (hasRequirements || hasSetupPy || hasPyproject) {
                         type = 'python'
                     } else if (hasRootPkg) {
-                        def pkg = readJSON file: 'package.json'
+                        def pkg
+                        dir(targetDir) { pkg = readJSON file: 'package.json' }
                         type = ((pkg?.scripts?.build ?: '') != '')
                             ? 'nodejs-frontend'
                             : 'nodejs-backend'
@@ -152,7 +180,8 @@ pipeline {
                     } else if (hasDockerfile) {
                         type = 'dockerfile-only'
                     } else {
-                        error("No recognisable project structure in ${params.REPO_URL}. " +
+                        error("No recognisable project structure found in ${params.REPO_URL} " +
+                              "(target dir: ${targetDir}). " +
                               "Expected: package.json, pom.xml, requirements.txt, or Dockerfile.")
                     }
                     env.DV_PROJECT_TYPE = type
@@ -167,7 +196,7 @@ pipeline {
                         .replaceAll(/[^a-z0-9]+/, '-')
                         .replaceAll(/^-+|-+$/, '')
 
-                    echo "Image name: ${env.DV_IMAGE_NAME}:${env.BUILD_NUMBER}"
+                    echo "Image name  : ${env.DV_IMAGE_NAME}:${env.BUILD_NUMBER}"
                     echo "Detection complete."
                 }
             }
@@ -294,144 +323,152 @@ pipeline {
                 echo "=========================================="
                 echo " STAGE 5: Docker Build"
                 echo " Project type: ${env.DV_PROJECT_TYPE}"
+                echo " Target dir  : ${env.DV_TARGET_DIR}"
                 echo "=========================================="
 
                 script {
                     def type      = env.DV_PROJECT_TYPE
+                    def targetDir = env.DV_TARGET_DIR ?: '.'
                     def imageName = "${env.DV_IMAGE_NAME}:${env.BUILD_NUMBER}"
-                    def buildCtx  = '.'
+                    // Build context defaults to TARGET_DIR; may be overridden below
+                    def buildCtx  = targetDir
                     def appPort   = '3000'
 
                     // 1. Locate or generate a Dockerfile
-                    if (env.DV_HAS_DOCKERFILE == 'true') {
-                        def dfContent = readFile('Dockerfile')
-                        def m = (dfContent =~ /(?m)^EXPOSE\s+(\d+)/)
-                        appPort = m ? m[0][1] : '3000'
-                        echo "Using existing root Dockerfile (detected port: ${appPort})."
+                    // Run all file checks inside targetDir
+                    dir(targetDir) {
 
-                    } else if (env.DV_HAS_FRONTEND_DF == 'true') {
-                        buildCtx = '.\\Frontend'
-                        appPort  = '80'
-                        echo "Using Frontend/Dockerfile."
+                        if (env.DV_HAS_DOCKERFILE == 'true') {
+                            def dfContent = readFile('Dockerfile')
+                            def m = (dfContent =~ /(?m)^EXPOSE\s+(\d+)/)
+                            appPort = m ? m[0][1] : '3000'
+                            echo "Using existing Dockerfile (detected port: ${appPort})."
 
-                    } else if (env.DV_HAS_BACKEND_DF == 'true') {
-                        buildCtx = '.\\Backend'
-                        appPort  = '3000'
-                        echo "Using Backend/Dockerfile."
+                        } else if (env.DV_HAS_FRONTEND_DF == 'true') {
+                            buildCtx = targetDir == '.' ? 'Frontend' : "${targetDir}\\Frontend"
+                            appPort  = '80'
+                            echo "Using Frontend/Dockerfile."
 
-                    } else {
-                        echo "No Dockerfile found -- auto-generating for type: ${type}"
-                        def dockerfile = ''
+                        } else if (env.DV_HAS_BACKEND_DF == 'true') {
+                            buildCtx = targetDir == '.' ? 'Backend' : "${targetDir}\\Backend"
+                            appPort  = '3000'
+                            echo "Using Backend/Dockerfile."
 
-                        if (type == 'nodejs-frontend') {
-                            def pkg    = readJSON file: 'package.json'
-                            def outDir = pkg?.config?.outputDir ?: 'dist'
-                            dockerfile = "FROM node:22-alpine AS build\n" +
-                                         "WORKDIR /app\n" +
-                                         "COPY package*.json ./\n" +
-                                         "RUN npm install\n" +
-                                         "COPY . .\n" +
-                                         "RUN npm run build\n" +
-                                         "\n" +
-                                         "FROM nginx:alpine\n" +
-                                         "COPY --from=build /app/${outDir} /usr/share/nginx/html\n" +
-                                         "EXPOSE 80\n" +
-                                         "CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
-                            appPort = '80'
+                        } else {
+                            echo "No Dockerfile found -- auto-generating for type: ${type}"
+                            def dockerfile = ''
 
-                        } else if (type == 'nodejs-backend') {
-                            def pkg       = readJSON file: 'package.json'
-                            def mainEntry = pkg?.main ?: 'index.js'
-                            dockerfile = "FROM node:22-alpine\n" +
-                                         "WORKDIR /app\n" +
-                                         "COPY package*.json ./\n" +
-                                         "RUN npm install --omit=dev\n" +
-                                         "COPY . .\n" +
-                                         "EXPOSE 3000\n" +
-                                         "CMD [\"node\", \"${mainEntry}\"]\n"
-                            appPort = '3000'
+                            if (type == 'nodejs-frontend') {
+                                def pkg    = readJSON file: 'package.json'
+                                def outDir = pkg?.config?.outputDir ?: 'dist'
+                                dockerfile = "FROM node:22-alpine AS build\n" +
+                                             "WORKDIR /app\n" +
+                                             "COPY package*.json ./\n" +
+                                             "RUN npm install\n" +
+                                             "COPY . .\n" +
+                                             "RUN npm run build\n" +
+                                             "\n" +
+                                             "FROM nginx:alpine\n" +
+                                             "COPY --from=build /app/${outDir} /usr/share/nginx/html\n" +
+                                             "EXPOSE 80\n" +
+                                             "CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
+                                appPort = '80'
 
-                        } else if (type == 'nodejs-monorepo') {
-                            dockerfile = "FROM node:22-alpine\n" +
-                                         "WORKDIR /app\n" +
-                                         "COPY Backend/package*.json ./\n" +
-                                         "RUN npm install --omit=dev\n" +
-                                         "COPY Backend/ ./\n" +
-                                         "EXPOSE 5000\n" +
-                                         "CMD [\"node\", \"src/server.js\"]\n"
-                            appPort = '5000'
+                            } else if (type == 'nodejs-backend') {
+                                def pkg       = readJSON file: 'package.json'
+                                def mainEntry = pkg?.main ?: 'index.js'
+                                dockerfile = "FROM node:22-alpine\n" +
+                                             "WORKDIR /app\n" +
+                                             "COPY package*.json ./\n" +
+                                             "RUN npm install --omit=dev\n" +
+                                             "COPY . .\n" +
+                                             "EXPOSE 3000\n" +
+                                             "CMD [\"node\", \"${mainEntry}\"]\n"
+                                appPort = '3000'
 
-                        } else if (type == 'python-django') {
-                            dockerfile = "FROM python:3.11-slim\n" +
-                                         "WORKDIR /app\n" +
-                                         "COPY requirements.txt ./\n" +
-                                         "RUN pip install --no-cache-dir -r requirements.txt\n" +
-                                         "COPY . .\n" +
-                                         "EXPOSE 8000\n" +
-                                         "CMD [\"python\", \"manage.py\", \"runserver\", \"0.0.0.0:8000\"]\n"
-                            appPort = '8000'
+                            } else if (type == 'nodejs-monorepo') {
+                                dockerfile = "FROM node:22-alpine\n" +
+                                             "WORKDIR /app\n" +
+                                             "COPY Backend/package*.json ./\n" +
+                                             "RUN npm install --omit=dev\n" +
+                                             "COPY Backend/ ./\n" +
+                                             "EXPOSE 5000\n" +
+                                             "CMD [\"node\", \"src/server.js\"]\n"
+                                appPort = '5000'
 
-                        } else if (type == 'python') {
-                            def hasFastapi = env.DV_HAS_REQUIREMENTS == 'true' &&
-                                readFile('requirements.txt').toLowerCase().contains('fastapi')
-                            def entry = fileExists('main.py') ? 'main.py' :
-                                        fileExists('app.py')  ? 'app.py'  : 'server.py'
-                            if (hasFastapi) {
+                            } else if (type == 'python-django') {
                                 dockerfile = "FROM python:3.11-slim\n" +
                                              "WORKDIR /app\n" +
                                              "COPY requirements.txt ./\n" +
                                              "RUN pip install --no-cache-dir -r requirements.txt\n" +
                                              "COPY . .\n" +
                                              "EXPOSE 8000\n" +
-                                             "CMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]\n"
+                                             "CMD [\"python\", \"manage.py\", \"runserver\", \"0.0.0.0:8000\"]\n"
+                                appPort = '8000'
+
+                            } else if (type == 'python') {
+                                def hasFastapi = env.DV_HAS_REQUIREMENTS == 'true' &&
+                                    readFile('requirements.txt').toLowerCase().contains('fastapi')
+                                def entry = fileExists('main.py') ? 'main.py' :
+                                            fileExists('app.py')  ? 'app.py'  : 'server.py'
+                                if (hasFastapi) {
+                                    dockerfile = "FROM python:3.11-slim\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY requirements.txt ./\n" +
+                                                 "RUN pip install --no-cache-dir -r requirements.txt\n" +
+                                                 "COPY . .\n" +
+                                                 "EXPOSE 8000\n" +
+                                                 "CMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]\n"
+                                } else {
+                                    dockerfile = "FROM python:3.11-slim\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY requirements*.txt ./\n" +
+                                                 "RUN pip install --no-cache-dir -r requirements.txt 2>/dev/null || true\n" +
+                                                 "COPY . .\n" +
+                                                 "EXPOSE 8000\n" +
+                                                 "CMD [\"python\", \"${entry}\"]\n"
+                                }
+                                appPort = '8000'
+
+                            } else if (type == 'java') {
+                                if (env.DV_HAS_POM == 'true') {
+                                    dockerfile = "FROM maven:3.9-eclipse-temurin-17 AS build\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY pom.xml ./\n" +
+                                                 "RUN mvn dependency:go-offline -q 2>/dev/null || true\n" +
+                                                 "COPY src ./src\n" +
+                                                 "RUN mvn package -DskipTests -q\n" +
+                                                 "\n" +
+                                                 "FROM eclipse-temurin:17-jre-alpine\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY --from=build /app/target/*.jar app.jar\n" +
+                                                 "EXPOSE 8080\n" +
+                                                 "CMD [\"java\", \"-jar\", \"app.jar\"]\n"
+                                } else {
+                                    dockerfile = "FROM gradle:8-jdk17 AS build\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY . .\n" +
+                                                 "RUN gradle build -x test --quiet\n" +
+                                                 "\n" +
+                                                 "FROM eclipse-temurin:17-jre-alpine\n" +
+                                                 "WORKDIR /app\n" +
+                                                 "COPY --from=build /app/build/libs/*.jar app.jar\n" +
+                                                 "EXPOSE 8080\n" +
+                                                 "CMD [\"java\", \"-jar\", \"app.jar\"]\n"
+                                }
+                                appPort = '8080'
+
                             } else {
-                                dockerfile = "FROM python:3.11-slim\n" +
-                                             "WORKDIR /app\n" +
-                                             "COPY requirements*.txt ./\n" +
-                                             "RUN pip install --no-cache-dir -r requirements.txt 2>/dev/null || true\n" +
-                                             "COPY . .\n" +
-                                             "EXPOSE 8000\n" +
-                                             "CMD [\"python\", \"${entry}\"]\n"
+                                echo "Unknown project type (${type}) -- cannot auto-generate Dockerfile."
+                                env.DV_DOCKER_BUILT = 'false'
+                                return
                             }
-                            appPort = '8000'
 
-                        } else if (type == 'java') {
-                            if (env.DV_HAS_POM == 'true') {
-                                dockerfile = "FROM maven:3.9-eclipse-temurin-17 AS build\n" +
-                                             "WORKDIR /app\n" +
-                                             "COPY pom.xml ./\n" +
-                                             "RUN mvn dependency:go-offline -q 2>/dev/null || true\n" +
-                                             "COPY src ./src\n" +
-                                             "RUN mvn package -DskipTests -q\n" +
-                                             "\n" +
-                                             "FROM eclipse-temurin:17-jre-alpine\n" +
-                                             "WORKDIR /app\n" +
-                                             "COPY --from=build /app/target/*.jar app.jar\n" +
-                                             "EXPOSE 8080\n" +
-                                             "CMD [\"java\", \"-jar\", \"app.jar\"]\n"
-                            } else {
-                                dockerfile = "FROM gradle:8-jdk17 AS build\n" +
-                                             "WORKDIR /app\n" +
-                                             "COPY . .\n" +
-                                             "RUN gradle build -x test --quiet\n" +
-                                             "\n" +
-                                             "FROM eclipse-temurin:17-jre-alpine\n" +
-                                             "WORKDIR /app\n" +
-                                             "COPY --from=build /app/build/libs/*.jar app.jar\n" +
-                                             "EXPOSE 8080\n" +
-                                             "CMD [\"java\", \"-jar\", \"app.jar\"]\n"
-                            }
-                            appPort = '8080'
+                            writeFile file: 'Dockerfile', text: dockerfile
+                            echo "Dockerfile auto-generated (port ${appPort})."
+                        } // end: no Dockerfile found
 
-                        } else {
-                            echo "Unknown project type -- cannot generate Dockerfile."
-                            env.DV_DOCKER_BUILT = 'false'
-                            return
-                        }
-
-                        writeFile file: 'Dockerfile', text: dockerfile
-                        echo "Dockerfile auto-generated (port ${appPort})."
-                    }
+                    } // end: dir(targetDir)
 
                     env.DV_APP_PORT = appPort
 
@@ -559,19 +596,21 @@ spec:
         stage('Report') {
             steps {
                 script {
-                    def deployed = env.DV_DEPLOY_URL ?: 'not deployed'
-                    def image    = env.DV_IMAGE_FULL  ?: 'not built'
-                    def type     = env.DV_PROJECT_TYPE ?: 'unknown'
+                    def deployed  = env.DV_DEPLOY_URL   ?: 'not deployed'
+                    def image     = env.DV_IMAGE_FULL    ?: 'not built'
+                    def type      = env.DV_PROJECT_TYPE  ?: 'unknown'
+                    def targetDir = env.DV_TARGET_DIR    ?: '.'
 
                     echo "=========================================="
                     echo " STAGE 7: Pipeline Complete"
-                    echo " Build    : #${env.BUILD_NUMBER}"
-                    echo " Repo     : ${params.REPO_URL}"
-                    echo " Branch   : ${params.BRANCH}"
-                    echo " Type     : ${type}"
-                    echo " Image    : ${image}"
-                    echo " Deployed : ${deployed}"
-                    echo " Result   : ${currentBuild.currentResult}"
+                    echo " Build     : #${env.BUILD_NUMBER}"
+                    echo " Repo      : ${params.REPO_URL}"
+                    echo " Branch    : ${params.BRANCH}"
+                    echo " Target Dir: ${params.TARGET_DIR}"
+                    echo " Type      : ${type}"
+                    echo " Image     : ${image}"
+                    echo " Deployed  : ${deployed}"
+                    echo " Result    : ${currentBuild.currentResult}"
                     echo "=========================================="
 
                     // Store deploy info in build description -- readable via:
@@ -582,6 +621,7 @@ spec:
                     currentBuild.description =
                         "repo=${repoShort} | " +
                         "type=${type} | " +
+                        "dir=${targetDir} | " +
                         "image=${image} | " +
                         "url=${deployed}"
                 }
