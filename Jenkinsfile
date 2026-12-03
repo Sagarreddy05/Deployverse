@@ -1,9 +1,4 @@
 
-// ============================================================
-// DeployVerse - Jenkins CI/CD Pipeline
-// Frontend Build + Docker Image Creation + Verification
-// ============================================================
-
 pipeline {
     agent any
 
@@ -43,10 +38,7 @@ pipeline {
 
     stages {
 
-        // ====================================================
         // STAGE 1: CHECKOUT
-        // ====================================================
-
         stage('Checkout') {
             steps {
                 echo '========== STAGE 1: CHECKOUT =========='
@@ -60,14 +52,10 @@ pipeline {
             }
         }
 
-        // ====================================================
         // STAGE 2: VALIDATE PROJECT
-        // ====================================================
-
         stage('Validate Project') {
             steps {
                 script {
-
                     def targetDir = (params.TARGET_DIR ?: '.').trim()
 
                     if (!targetDir || targetDir == '/') {
@@ -81,11 +69,9 @@ pipeline {
                     def hasRootPackage = false
 
                     dir(targetDir) {
-
                         hasFrontend = fileExists('Frontend/package.json')
                         hasBackend = fileExists('Backend/package.json')
                         hasRootPackage = fileExists('package.json')
-
                     }
 
                     env.DV_HAS_FRONTEND = hasFrontend.toString()
@@ -115,22 +101,16 @@ pipeline {
             }
         }
 
-        // ====================================================
         // STAGE 3: INSTALL DEPENDENCIES
-        // ====================================================
-
         stage('Install Dependencies') {
             steps {
                 script {
-
                     def targetDir = env.DV_TARGET_DIR
 
                     echo '========== STAGE 3: INSTALL DEPENDENCIES =========='
 
                     if (env.DV_HAS_BACKEND == 'true') {
-
                         dir("${targetDir}/Backend") {
-
                             if (fileExists('package-lock.json')) {
                                 bat 'npm ci'
                             } else {
@@ -142,9 +122,7 @@ pipeline {
                     }
 
                     if (env.DV_HAS_FRONTEND == 'true') {
-
                         dir("${targetDir}/Frontend") {
-
                             if (fileExists('package-lock.json')) {
                                 bat 'npm ci'
                             } else {
@@ -159,7 +137,6 @@ pipeline {
                         env.DV_HAS_ROOT_PACKAGE == 'true') {
 
                         dir(targetDir) {
-
                             if (fileExists('package-lock.json')) {
                                 bat 'npm ci'
                             } else {
@@ -171,26 +148,19 @@ pipeline {
             }
         }
 
-        // ====================================================
         // STAGE 4: FRONTEND BUILD
-        // ====================================================
-
         stage('Build') {
             steps {
                 script {
-
                     def targetDir = env.DV_TARGET_DIR
 
                     echo '========== STAGE 4: FRONTEND BUILD =========='
 
                     if (env.DV_HAS_FRONTEND == 'true') {
-
                         dir("${targetDir}/Frontend") {
                             bat 'npm run build'
                         }
-
                     } else {
-
                         dir(targetDir) {
                             bat 'npm run build'
                         }
@@ -201,14 +171,10 @@ pipeline {
             }
         }
 
-        // ====================================================
         // STAGE 5: DOCKER BUILD
-        // ====================================================
-
         stage('Docker Build') {
             steps {
                 script {
-
                     echo '========== STAGE 5: DOCKER BUILD =========='
 
                     def dockerExe = env.DOCKER_EXE
@@ -228,7 +194,9 @@ pipeline {
 
                     withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
 
-                        // Check Docker executable
+                        echo 'Checking Jenkins execution account...'
+                        bat 'whoami'
+
                         echo 'Checking Docker executable...'
 
                         bat """
@@ -239,15 +207,14 @@ if not exist "${dockerExe}" (
 )
 """
 
-                        // Docker version check
+                        echo 'Checking Docker version...'
                         bat "\"${dockerExe}\" --version"
 
-                        // Docker Engine connectivity check
+                        echo 'Checking Docker Engine connection...'
                         bat "\"${dockerExe}\" info"
 
                         // Generate Dockerfile if missing
                         if (!fileExists(dockerfilePath)) {
-
                             echo 'Dockerfile not found. Generating CI Dockerfile.'
 
                             def generatedDockerfile = """\
@@ -281,7 +248,7 @@ CMD ["nginx", "-g", "daemon off;"]
 "${dockerExe}" build -f "${dockerfilePath}" -t "${imageName}" -t "${latestImage}" "${frontendDir}"
 """
 
-                        // Verify Docker image
+                        // Verify image
                         bat "\"${dockerExe}\" image inspect \"${imageName}\""
 
                         env.DV_DOCKER_BUILT = 'true'
@@ -294,24 +261,17 @@ CMD ["nginx", "-g", "daemon off;"]
             }
         }
 
-        // ====================================================
         // STAGE 6: DOCKER VERIFICATION
-        // ====================================================
-
         stage('Docker Verification') {
             steps {
                 script {
-
                     echo '========== STAGE 6: DOCKER VERIFICATION =========='
 
                     def dockerExe = env.DOCKER_EXE
 
                     withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
-
-                        // List Docker images
                         bat "\"${dockerExe}\" images"
 
-                        // Inspect generated image
                         bat "\"${dockerExe}\" image inspect \"${env.DV_IMAGE_FULL}\""
                     }
 
@@ -320,14 +280,10 @@ CMD ["nginx", "-g", "daemon off;"]
             }
         }
 
-        // ====================================================
         // STAGE 7: REPORT
-        // ====================================================
-
         stage('Report') {
             steps {
                 script {
-
                     echo '========== DEPLOYVERSE PIPELINE REPORT =========='
 
                     echo "Repository: ${params.REPO_URL}"
@@ -340,21 +296,16 @@ CMD ["nginx", "-g", "daemon off;"]
                         "Image=${env.DV_IMAGE_FULL} | " +
                         "Repo=${params.REPO_URL} | " +
                         "Docker Build Successful"
-
                 }
             }
         }
     }
 
-    // ========================================================
     // POST BUILD ACTIONS
-    // ========================================================
-
     post {
-
         success {
             echo '======================================'
-            echo 'DEPLOYVERSE CI/CD PIPELINE SUCCESSFUL!'
+            echo 'DEPLOYVERSE PIPELINE SUCCESSFUL!'
             echo 'Docker image created and verified.'
             echo '======================================'
         }
