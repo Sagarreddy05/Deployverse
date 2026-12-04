@@ -1,3 +1,90 @@
+// ============================================================
+//  DeployVerse -- Jenkinsfile
+//  Windows & Unix compatible Declarative Pipeline for CI/CD
+//  - No readJSON / pipeline-utility-steps dependency
+//  - No hardcoded Docker Desktop executable paths
+// ============================================================
+
+def runCmd(String cmd) {
+    if (isUnix()) {
+        sh cmd
+    } else {
+        bat cmd
+    }
+}
+
+// Parse package.json without readJSON (no extra Jenkins plugins required)
+def readPackageMeta(String pkgPath) {
+    def meta = [hasBuild: false, hasStart: false, isFrontend: false, outputDir: 'dist', main: 'index.js']
+    if (!fileExists(pkgPath)) {
+        return meta
+    }
+    def raw = ''
+    withEnv(["DV_PKG_PATH=${pkgPath}"]) {
+        def js = "const p=JSON.parse(require('fs').readFileSync(process.env.DV_PKG_PATH,'utf8'));" +
+                 "const d=Object.assign({},p.dependencies||{},p.devDependencies||{});" +
+                 "const b=(p&&p.scripts&&p.scripts.build)?'1':'0';" +
+                 "const s=(p&&p.scripts&&p.scripts.start)?'1':'0';" +
+                 "const fe=(d.react||d.vite||d['react-dom']||d['@vitejs/plugin-react']||d['react-scripts']||b==='1')?'1':'0';" +
+                 "const o=(p&&p.config&&p.config.outputDir)?p.config.outputDir:(d['react-scripts']&&!d.vite?'build':'dist');" +
+                 "const m=(p&&p.main)?p.main:'index.js';" +
+                 "process.stdout.write([b,s,fe,o,m].join('|'));"
+        if (isUnix()) {
+            raw = sh(script: "node -e \"${js}\"", returnStdout: true).trim()
+        } else {
+            raw = bat(script: "@node -e \"${js}\"", returnStdout: true).trim()
+        }
+    }
+    def parts = raw.tokenize('|')
+    if (parts.size() >= 1) { meta.hasBuild   = (parts[0] == '1') }
+    if (parts.size() >= 2) { meta.hasStart   = (parts[1] == '1') }
+    if (parts.size() >= 3) { meta.isFrontend = (parts[2] == '1') }
+    if (parts.size() >= 4) { meta.outputDir  = parts[3] }
+    if (parts.size() >= 5) { meta.main       = parts[4] }
+    return meta
+}
+
+def extractExposedPort(String dockerfilePath, String fallbackPort) {
+    if (!fileExists(dockerfilePath)) {
+        return fallbackPort
+    }
+    def content = readFile(dockerfilePath)
+    def m = (content =~ /(?m)^\s*EXPOSE\s+(\d+)/)
+    return m ? m[0][1] : fallbackPort
+}
+
+def validateSafeInputs(Map cfg) {
+    if (cfg.accountId != null && !(cfg.accountId ==~ /^\d{12}$/)) {
+        error("Invalid AWS_ACCOUNT_ID '${cfg.accountId}': must be a 12-digit number.")
+    }
+    if (cfg.region != null && !(cfg.region ==~ /^[a-z]{2}-[a-z-]+-\d+$/)) {
+        error("Invalid AWS_REGION '${cfg.region}': expected format like ap-south-1 or us-east-1.")
+    }
+    if (cfg.ecrRepo != null && (!(cfg.ecrRepo ==~ /^[a-z0-9]+(?:[._\/-][a-z0-9]+)*$/) || cfg.ecrRepo.length() > 256)) {
+        error("Invalid ECR_REPOSITORY '${cfg.ecrRepo}': must match AWS ECR repository naming rules.")
+    }
+    if (cfg.ec2Host != null && !(cfg.ec2Host ==~ /^[A-Za-z0-9.-]+$/)) {
+        error("Invalid EC2_HOST '${cfg.ec2Host}': only hostname/IP characters [A-Za-z0-9.-] are allowed.")
+    }
+    if (cfg.deployPort != null && cfg.deployPort != 'auto') {
+        if (!(cfg.deployPort ==~ /^\d+$/)) {
+            error("Invalid DEPLOY_PORT '${cfg.deployPort}': must be 'auto' or a valid port number.")
+        }
+        def p = cfg.deployPort.toInteger()
+        if ((p < 1024 && p != 80 && p != 443) || p > 65535) {
+            error("Invalid DEPLOY_PORT '${cfg.deployPort}': must be 80, 443, or 1024-65535.")
+        }
+    }
+    if (cfg.containerPort != null && cfg.containerPort != 'auto') {
+        if (!(cfg.containerPort ==~ /^\d+$/)) {
+            error("Invalid CONTAINER_PORT '${cfg.containerPort}': must be 'auto' or 1-65535.")
+        }
+        def cp = cfg.containerPort.toInteger()
+        if (cp < 1 || cp > 65535) {
+            error("Invalid CONTAINER_PORT '${cfg.containerPort}': must be between 1 and 65535.")
+        }
+    }
+}
 
 pipeline {
     agent any
@@ -6,28 +93,52 @@ pipeline {
         string(
             name: 'REPO_URL',
             defaultValue: 'https://github.com/Sagarreddy05/Deployverse.git',
-            description: 'GitHub repository URL'
+            description: 'GitHub repository HTTPS URL'
         )
-
         string(
             name: 'BRANCH',
             defaultValue: 'main',
-            description: 'Git branch'
+            description: 'Git branch to build'
         )
-
         string(
             name: 'TARGET_DIR',
             defaultValue: '.',
-            description: 'Project directory'
+            description: 'Subdirectory within repository (use "." for root)'
+        )
+        string(
+            name: 'AWS_ACCOUNT_ID',
+            defaultValue: '',
+            description: '12-digit AWS Account ID for ECR (leave blank to skip AWS deploy)'
+        )
+        string(
+            name: 'AWS_REGION',
+            defaultValue: 'ap-south-1',
+            description: 'AWS Region for ECR'
+        )
+        string(
+            name: 'ECR_REPOSITORY',
+            defaultValue: 'deployverse-frontend',
+            description: 'AWS ECR repository name'
+        )
+        string(
+            name: 'EC2_HOST',
+            defaultValue: '',
+            description: 'Target Ubuntu EC2 public IP or DNS name'
+        )
+        string(
+            name: 'DEPLOY_PORT',
+            defaultValue: 'auto',
+            description: 'EC2 host port (e.g. 8081) or "auto" to reuse/allocate a free port'
+        )
+        string(
+            name: 'CONTAINER_PORT',
+            defaultValue: 'auto',
+            description: 'Container exposed port (e.g. 80, 5000) or "auto" to detect from Dockerfile/project'
         )
     }
 
     environment {
         NODE_ENV = 'ci'
-
-        DOCKER_EXE = 'C:\\Users\\reddy\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe'
-
-        DOCKER_BIN = 'C:\\Users\\reddy\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin'
     }
 
     options {
@@ -42,51 +153,77 @@ pipeline {
         stage('Checkout') {
             steps {
                 echo '========== STAGE 1: CHECKOUT =========='
+                echo "Repository : ${params.REPO_URL}"
+                echo "Branch     : ${params.BRANCH}"
 
                 deleteDir()
 
-                git branch: "${params.BRANCH}",
-                    url: "${params.REPO_URL}"
+                checkout scmGit(
+                    branches: [[name: "*/${params.BRANCH}"]],
+                    userRemoteConfigs: [[
+                        url: "${params.REPO_URL}"
+                    ]]
+                )
 
-                bat 'dir'
+                script {
+                    runCmd(isUnix() ? 'ls -la' : 'dir')
+                }
             }
         }
 
         // STAGE 2: VALIDATE PROJECT
         stage('Validate Project') {
             steps {
+                echo '========== STAGE 2: VALIDATE PROJECT =========='
                 script {
                     def targetDir = (params.TARGET_DIR ?: '.').trim()
-
                     if (!targetDir || targetDir == '/') {
                         targetDir = '.'
                     }
-
                     env.DV_TARGET_DIR = targetDir
 
-                    def hasFrontend = false
-                    def hasBackend = false
-                    def hasRootPackage = false
+                    def frontendSubdir     = ''
+                    def backendSubdir      = ''
+                    def hasFrontend        = false
+                    def hasBackend         = false
+                    def hasRootPackage     = false
+                    def hasFrontendDf      = false
+                    def hasBackendDf       = false
+                    def hasRootDockerfile  = false
+                    def rootMeta           = [hasBuild: false, hasStart: false, isFrontend: false, outputDir: 'dist', main: 'index.js']
 
                     dir(targetDir) {
-                        hasFrontend = fileExists('Frontend/package.json')
-                        hasBackend = fileExists('Backend/package.json')
-                        hasRootPackage = fileExists('package.json')
+                        frontendSubdir    = fileExists('Frontend/package.json') ? 'Frontend'
+                                          : (fileExists('frontend/package.json') ? 'frontend' : '')
+                        backendSubdir     = fileExists('Backend/package.json')  ? 'Backend'
+                                          : (fileExists('backend/package.json')  ? 'backend'  : '')
+                        hasFrontend       = (frontendSubdir != '')
+                        hasBackend        = (backendSubdir != '')
+                        hasRootPackage    = fileExists('package.json')
+                        hasFrontendDf     = hasFrontend ? fileExists("${frontendSubdir}/Dockerfile")
+                                                        : (fileExists('Frontend/Dockerfile') || fileExists('frontend/Dockerfile'))
+                        hasBackendDf      = hasBackend  ? fileExists("${backendSubdir}/Dockerfile")
+                                                        : (fileExists('Backend/Dockerfile')  || fileExists('backend/Dockerfile'))
+                        hasRootDockerfile = fileExists('Dockerfile')
+                        if (hasRootPackage) {
+                            rootMeta = readPackageMeta('package.json')
+                        }
                     }
 
-                    env.DV_HAS_FRONTEND = hasFrontend.toString()
-                    env.DV_HAS_BACKEND = hasBackend.toString()
-                    env.DV_HAS_ROOT_PACKAGE = hasRootPackage.toString()
-
-                    if (!hasFrontend && !hasRootPackage) {
-                        error('Frontend package.json not found.')
+                    if (!hasFrontend && !hasBackend && !hasRootPackage && !hasRootDockerfile) {
+                        error("No supported Node.js project or Dockerfile found in ${targetDir}.")
                     }
 
-                    echo "Target directory: ${targetDir}"
-                    echo "Frontend found: ${hasFrontend}"
-                    echo "Backend found: ${hasBackend}"
+                    env.DV_FRONTEND_DIR        = frontendSubdir
+                    env.DV_BACKEND_DIR         = backendSubdir
+                    env.DV_HAS_FRONTEND        = hasFrontend.toString()
+                    env.DV_HAS_BACKEND         = hasBackend.toString()
+                    env.DV_HAS_ROOT_PACKAGE    = hasRootPackage.toString()
+                    env.DV_HAS_FRONTEND_DF     = hasFrontendDf.toString()
+                    env.DV_HAS_BACKEND_DF      = hasBackendDf.toString()
+                    env.DV_HAS_ROOT_DOCKERFILE = hasRootDockerfile.toString()
 
-                    def repoName = params.REPO_URL
+                    def repoSlug = params.REPO_URL
                         .tokenize('/')
                         .last()
                         .replaceAll(/\.git$/, '')
@@ -94,9 +231,30 @@ pipeline {
                         .replaceAll(/[^a-z0-9]+/, '-')
                         .replaceAll(/^-+|-+$/, '')
 
-                    env.DV_IMAGE_NAME = repoName
+                    def projectType
+                    if (hasFrontend) {
+                        projectType = 'nodejs-frontend-monorepo'
+                    } else if (hasRootPackage) {
+                        projectType = rootMeta.isFrontend ? 'nodejs-frontend' : 'nodejs-backend'
+                    } else if (hasBackend) {
+                        projectType = 'nodejs-backend-monorepo'
+                    } else {
+                        projectType = 'dockerfile'
+                    }
 
-                    echo "Docker image name: ${repoName}"
+                    def imageRepo = (repoSlug == 'deployverse' && hasFrontend)
+                        ? 'deployverse-frontend'
+                        : repoSlug
+
+                    env.DV_PROJECT_TYPE = projectType
+                    env.DV_IMAGE_NAME   = imageRepo
+
+                    echo "Target directory  : ${targetDir}"
+                    echo "Project type      : ${projectType}"
+                    echo "Frontend found    : ${hasFrontend} (${frontendSubdir ?: 'n/a'})"
+                    echo "Backend found     : ${hasBackend} (${backendSubdir ?: 'n/a'})"
+                    echo "Root package.json : ${hasRootPackage}"
+                    echo "Docker image repo : ${imageRepo}"
                 }
             }
         }
@@ -104,45 +262,29 @@ pipeline {
         // STAGE 3: INSTALL DEPENDENCIES
         stage('Install Dependencies') {
             steps {
+                echo '========== STAGE 3: INSTALL DEPENDENCIES =========='
                 script {
-                    def targetDir = env.DV_TARGET_DIR
+                    def targetDir = env.DV_TARGET_DIR ?: '.'
 
-                    echo '========== STAGE 3: INSTALL DEPENDENCIES =========='
-
-                    if (env.DV_HAS_BACKEND == 'true') {
-                        dir("${targetDir}/Backend") {
-                            if (fileExists('package-lock.json')) {
-                                bat 'npm ci'
-                            } else {
-                                bat 'npm install'
-                            }
+                    if (env.DV_HAS_BACKEND == 'true' && env.DV_BACKEND_DIR) {
+                        def beDir = targetDir == '.' ? env.DV_BACKEND_DIR : "${targetDir}/${env.DV_BACKEND_DIR}"
+                        dir(beDir) {
+                            runCmd(fileExists('package-lock.json') ? 'npm ci' : 'npm install')
                         }
-
-                        echo 'Backend dependencies installed.'
+                        echo "Backend dependencies installed (${beDir})."
                     }
 
-                    if (env.DV_HAS_FRONTEND == 'true') {
-                        dir("${targetDir}/Frontend") {
-                            if (fileExists('package-lock.json')) {
-                                bat 'npm ci'
-                            } else {
-                                bat 'npm install'
-                            }
+                    if (env.DV_HAS_FRONTEND == 'true' && env.DV_FRONTEND_DIR) {
+                        def feDir = targetDir == '.' ? env.DV_FRONTEND_DIR : "${targetDir}/${env.DV_FRONTEND_DIR}"
+                        dir(feDir) {
+                            runCmd(fileExists('package-lock.json') ? 'npm ci' : 'npm install')
                         }
-
-                        echo 'Frontend dependencies installed.'
-                    }
-
-                    if (env.DV_HAS_FRONTEND != 'true' &&
-                        env.DV_HAS_ROOT_PACKAGE == 'true') {
-
+                        echo "Frontend dependencies installed (${feDir})."
+                    } else if (env.DV_HAS_ROOT_PACKAGE == 'true') {
                         dir(targetDir) {
-                            if (fileExists('package-lock.json')) {
-                                bat 'npm ci'
-                            } else {
-                                bat 'npm install'
-                            }
+                            runCmd(fileExists('package-lock.json') ? 'npm ci' : 'npm install')
                         }
+                        echo 'Root dependencies installed.'
                     }
                 }
             }
@@ -151,22 +293,36 @@ pipeline {
         // STAGE 4: FRONTEND BUILD
         stage('Build') {
             steps {
+                echo '========== STAGE 4: FRONTEND BUILD =========='
                 script {
-                    def targetDir = env.DV_TARGET_DIR
+                    def targetDir = env.DV_TARGET_DIR ?: '.'
 
-                    echo '========== STAGE 4: FRONTEND BUILD =========='
-
-                    if (env.DV_HAS_FRONTEND == 'true') {
-                        dir("${targetDir}/Frontend") {
-                            bat 'npm run build'
+                    if (env.DV_HAS_FRONTEND == 'true' && env.DV_FRONTEND_DIR) {
+                        def feDir = targetDir == '.' ? env.DV_FRONTEND_DIR : "${targetDir}/${env.DV_FRONTEND_DIR}"
+                        dir(feDir) {
+                            def meta = readPackageMeta('package.json')
+                            env.DV_OUTPUT_DIR = meta.outputDir
+                            if (meta.hasBuild) {
+                                runCmd('npm run build')
+                                echo "Frontend build completed successfully (${feDir})."
+                            } else {
+                                echo "No build script in ${feDir}/package.json -- skipping."
+                            }
+                        }
+                    } else if (env.DV_HAS_ROOT_PACKAGE == 'true') {
+                        dir(targetDir) {
+                            def meta = readPackageMeta('package.json')
+                            env.DV_OUTPUT_DIR = meta.outputDir
+                            if (meta.hasBuild) {
+                                runCmd('npm run build')
+                                echo 'Root build completed successfully.'
+                            } else {
+                                echo 'No build script in package.json -- skipping.'
+                            }
                         }
                     } else {
-                        dir(targetDir) {
-                            bat 'npm run build'
-                        }
+                        echo 'No package.json build step required.'
                     }
-
-                    echo 'Frontend build completed successfully.'
                 }
             }
         }
@@ -174,50 +330,54 @@ pipeline {
         // STAGE 5: DOCKER BUILD
         stage('Docker Build') {
             steps {
+                echo '========== STAGE 5: DOCKER BUILD =========='
                 script {
-                    echo '========== STAGE 5: DOCKER BUILD =========='
+                    def targetDir   = env.DV_TARGET_DIR ?: '.'
+                    def projectType = env.DV_PROJECT_TYPE
 
-                    def dockerExe = env.DOCKER_EXE
-                    def targetDir = env.DV_TARGET_DIR
+                    def buildCtx
+                    if (projectType == 'nodejs-frontend-monorepo') {
+                        def feSub = env.DV_FRONTEND_DIR ?: 'Frontend'
+                        buildCtx = targetDir == '.' ? feSub : "${targetDir}/${feSub}"
+                    } else if (projectType == 'nodejs-backend-monorepo') {
+                        def beSub = env.DV_BACKEND_DIR ?: 'Backend'
+                        buildCtx = targetDir == '.' ? beSub : "${targetDir}/${beSub}"
+                    } else {
+                        buildCtx = targetDir
+                    }
 
-                    def frontendDir = env.DV_HAS_FRONTEND == 'true'
-                        ? (targetDir == '.' ? 'Frontend' : "${targetDir}/Frontend")
-                        : targetDir
+                    def dockerfilePath = "${buildCtx}/Dockerfile"
+                    def imageTagged    = "${env.DV_IMAGE_NAME}:${env.BUILD_NUMBER}"
+                    def imageLatest    = "${env.DV_IMAGE_NAME}:latest"
+                    def defaultPort    = (projectType in ['nodejs-backend', 'nodejs-backend-monorepo']) ? '5000' : '80'
 
-                    def dockerfilePath = "${frontendDir}/Dockerfile"
+                    echo 'Verifying Docker CLI and Docker Desktop engine...'
+                    runCmd('docker --version')
+                    runCmd('docker info')
 
-                    def imageName =
-                        "${env.DV_IMAGE_NAME}:${env.BUILD_NUMBER}"
-
-                    def latestImage =
-                        "${env.DV_IMAGE_NAME}:latest"
-
-                    withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
-
-                        echo 'Checking Jenkins execution account...'
-                        bat 'whoami'
-
-                        echo 'Checking Docker executable...'
-
-                        bat """
-@echo off
-if not exist "${dockerExe}" (
-    echo ERROR: Docker executable not found.
-    exit /b 1
-)
+                    if (fileExists(dockerfilePath)) {
+                        env.DV_CONTAINER_PORT = extractExposedPort(dockerfilePath, defaultPort)
+                        echo "Using existing Dockerfile: ${dockerfilePath} (container port: ${env.DV_CONTAINER_PORT})"
+                    } else if (projectType in ['nodejs-frontend', 'nodejs-frontend-monorepo']) {
+                        echo "Dockerfile not found at ${dockerfilePath}. Generating React/Vite multi-stage Node.js + Nginx Dockerfile."
+                        def outDir = env.DV_OUTPUT_DIR ?: 'dist'
+                        def nginxSpaConf = """server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    location / {
+        try_files \$uri \$uri/ /index.html;
+    }
+    location /healthz {
+        access_log off;
+        return 200 "ok\\n";
+        add_header Content-Type text/plain;
+    }
+}
 """
-
-                        echo 'Checking Docker version...'
-                        bat "\"${dockerExe}\" --version"
-
-                        echo 'Checking Docker Engine connection...'
-                        bat "\"${dockerExe}\" info"
-
-                        // Generate Dockerfile if missing
-                        if (!fileExists(dockerfilePath)) {
-                            echo 'Dockerfile not found. Generating CI Dockerfile.'
-
-                            def generatedDockerfile = """\
+                        writeFile(file: "${buildCtx}/nginx.ci.conf", text: nginxSpaConf)
+                        def generatedDockerfile = """\
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package*.json ./
@@ -226,37 +386,47 @@ COPY . .
 RUN npm run build
 
 FROM nginx:alpine
-COPY --from=build /app/dist /usr/share/nginx/html
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY --from=build /app/${outDir} /usr/share/nginx/html
+COPY nginx.ci.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 """
-
-                            dockerfilePath = "${frontendDir}/Dockerfile.ci"
-
-                            writeFile(
-                                file: dockerfilePath,
-                                text: generatedDockerfile
-                            )
-                        }
-
-                        echo "Dockerfile: ${dockerfilePath}"
-                        echo "Build context: ${frontendDir}"
-                        echo "Image: ${imageName}"
-
-                        // Build Docker image
-                        bat """
-"${dockerExe}" build -f "${dockerfilePath}" -t "${imageName}" -t "${latestImage}" "${frontendDir}"
+                        dockerfilePath = "${buildCtx}/Dockerfile.ci"
+                        writeFile(file: dockerfilePath, text: generatedDockerfile)
+                        env.DV_CONTAINER_PORT = '80'
+                    } else {
+                        echo "Dockerfile not found at ${dockerfilePath}. Generating Node.js backend Dockerfile."
+                        def pkgMeta = readPackageMeta("${buildCtx}/package.json")
+                        def cmdLine = pkgMeta.hasStart
+                            ? '["npm", "start"]'
+                            : "[\"node\", \"${pkgMeta.main}\"]"
+                        def generatedDockerfile = """\
+FROM node:22-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi
+COPY . .
+ENV NODE_ENV=production
+ENV PORT=5000
+EXPOSE 5000
+CMD ${cmdLine}
 """
-
-                        // Verify image
-                        bat "\"${dockerExe}\" image inspect \"${imageName}\""
-
-                        env.DV_DOCKER_BUILT = 'true'
-                        env.DV_IMAGE_FULL = imageName
-
-                        echo "Docker image created: ${imageName}"
-                        echo "Latest image created: ${latestImage}"
+                        dockerfilePath = "${buildCtx}/Dockerfile.ci"
+                        writeFile(file: dockerfilePath, text: generatedDockerfile)
+                        env.DV_CONTAINER_PORT = '5000'
                     }
+
+                    echo "Dockerfile     : ${dockerfilePath}"
+                    echo "Build context  : ${buildCtx}"
+                    echo "Container port : ${env.DV_CONTAINER_PORT}"
+                    echo "Image tags     : ${imageTagged}, ${imageLatest}"
+
+                    runCmd("docker build -f \"${dockerfilePath}\" -t \"${imageTagged}\" -t \"${imageLatest}\" \"${buildCtx}\"")
+
+                    env.DV_DOCKER_BUILT = 'true'
+                    env.DV_IMAGE_FULL   = imageTagged
+                    env.DV_IMAGE_LATEST = imageLatest
                 }
             }
         }
@@ -264,44 +434,329 @@ CMD ["nginx", "-g", "daemon off;"]
         // STAGE 6: DOCKER VERIFICATION
         stage('Docker Verification') {
             steps {
+                echo '========== STAGE 6: DOCKER VERIFICATION =========='
                 script {
-                    echo '========== STAGE 6: DOCKER VERIFICATION =========='
-
-                    def dockerExe = env.DOCKER_EXE
-
-                    withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
-                        bat "\"${dockerExe}\" images"
-
-                        bat "\"${dockerExe}\" image inspect \"${env.DV_IMAGE_FULL}\""
-                    }
-
+                    runCmd("docker images \"${env.DV_IMAGE_NAME}\"")
+                    runCmd("docker image inspect \"${env.DV_IMAGE_LATEST}\"")
                     echo 'Docker image verification successful.'
                 }
             }
         }
 
-        // STAGE 7: REPORT
+        // STAGE 7: AWS ECR PUSH
+        stage('AWS ECR Push') {
+            when {
+                expression {
+                    (params.AWS_ACCOUNT_ID ?: '').trim() != '' && (params.ECR_REPOSITORY ?: '').trim() != ''
+                }
+            }
+            steps {
+                echo '========== STAGE 7: AWS ECR PUSH =========='
+                script {
+                    def accountId   = params.AWS_ACCOUNT_ID.trim()
+                    def region      = (params.AWS_REGION ?: 'ap-south-1').trim()
+                    def ecrRepo     = params.ECR_REPOSITORY.trim()
+                    validateSafeInputs([accountId: accountId, region: region, ecrRepo: ecrRepo])
+                    def ecrRegistry = "${accountId}.dkr.ecr.${region}.amazonaws.com"
+                    def ecrTagged   = "${ecrRegistry}/${ecrRepo}:${env.BUILD_NUMBER}"
+                    def ecrLatest   = "${ecrRegistry}/${ecrRepo}:latest"
+
+                    env.DV_ECR_REGISTRY = ecrRegistry
+                    env.DV_ECR_IMAGE    = ecrTagged
+
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: 'aws-credentials',
+                            usernameVariable: 'AWS_ACCESS_KEY_ID',
+                            passwordVariable: 'AWS_SECRET_ACCESS_KEY'
+                        )
+                    ]) {
+                        withEnv(["AWS_DEFAULT_REGION=${region}"]) {
+                            runCmd(isUnix()
+                                ? "aws ecr get-login-password --region '${region}' | docker login --username AWS --password-stdin '${ecrRegistry}'"
+                                : """@echo off
+aws ecr get-login-password --region "${region}" | docker login --username AWS --password-stdin "${ecrRegistry}"
+""")
+                        }
+                    }
+
+                    runCmd("docker tag \"${env.DV_IMAGE_FULL}\" \"${ecrTagged}\"")
+                    runCmd("docker tag \"${env.DV_IMAGE_FULL}\" \"${ecrLatest}\"")
+                    runCmd("docker push \"${ecrTagged}\"")
+                    runCmd("docker push \"${ecrLatest}\"")
+                    echo "Pushed image to ECR: ${ecrTagged}"
+                }
+            }
+        }
+
+        // STAGE 8: DEPLOY TO EC2
+        stage('Deploy to EC2') {
+            when {
+                expression {
+                    (params.AWS_ACCOUNT_ID ?: '').trim() != '' && (params.EC2_HOST ?: '').trim() != ''
+                }
+            }
+            steps {
+                echo '========== STAGE 8: DEPLOY TO EC2 =========='
+                script {
+                    def accountId     = (params.AWS_ACCOUNT_ID ?: '').trim()
+                    def region        = (params.AWS_REGION ?: 'ap-south-1').trim()
+                    def ecrRepo       = (params.ECR_REPOSITORY ?: '').trim()
+                    def ec2Host       = params.EC2_HOST.trim()
+                    def reqPort       = (params.DEPLOY_PORT ?: 'auto').trim()
+                    def reqContPort   = (params.CONTAINER_PORT ?: 'auto').trim()
+                    validateSafeInputs([
+                        accountId: accountId,
+                        region: region,
+                        ecrRepo: ecrRepo,
+                        ec2Host: ec2Host,
+                        deployPort: reqPort,
+                        containerPort: reqContPort
+                    ])
+
+                    def containerPort = (reqContPort == 'auto' || reqContPort == '') ? (env.DV_CONTAINER_PORT ?: '80') : reqContPort
+                    def ecrRegistry   = env.DV_ECR_REGISTRY
+                    def ecrImage      = env.DV_ECR_IMAGE
+                    def targetDir     = (env.DV_TARGET_DIR ?: '.').trim()
+                    def targetSlug    = targetDir == '.' ? '' : '-' + targetDir.toLowerCase().replaceAll(/[^a-z0-9]+/, '-').replaceAll(/^-+|-+$/, '')
+                    def buildNum      = env.BUILD_NUMBER.toString()
+                    if (!(buildNum ==~ /^\d+$/)) { error("Invalid BUILD_NUMBER '${buildNum}'") }
+
+                    def containerName = "dv-${env.DV_IMAGE_NAME}${targetSlug}".take(63).replaceAll(/-+$/, '')
+                    if (!(containerName ==~ /^[a-z0-9][a-z0-9._-]*$/)) { error("Invalid derived container name '${containerName}'") }
+
+                    def candSuffix    = "-cand-${buildNum}"
+                    def candMaxPrefix = Math.max(1, 63 - candSuffix.length())
+                    def candidateName = "${containerName.take(candMaxPrefix).replaceAll(/-+$/, '')}${candSuffix}"
+
+                    def rbSuffix      = "-rb-${buildNum}"
+                    def rbMaxPrefix   = Math.max(1, 63 - rbSuffix.length())
+                    def backupName    = "${containerName.take(rbMaxPrefix).replaceAll(/-+$/, '')}${rbSuffix}"
+
+                    def remoteScript = """#!/usr/bin/env bash
+set -euo pipefail
+
+ECR_REGISTRY='${ecrRegistry}'
+ECR_IMAGE='${ecrImage}'
+AWS_REGION='${region}'
+CONTAINER_NAME='${containerName}'
+CANDIDATE_NAME='${candidateName}'
+BACKUP_NAME='${backupName}'
+REQ_PORT='${reqPort}'
+CONTAINER_PORT='${containerPort}'
+DOCKER_NET='deployverse-net'
+SWAP_ACTIVE=0
+
+rollback_on_error() {
+    local exit_code=\$?
+    docker rm -f "\$CANDIDATE_NAME" >/dev/null 2>&1 || true
+    if [ "\$SWAP_ACTIVE" -eq 1 ]; then
+        echo "Deployment swap failed; rolling back to previous container..." >&2
+        docker rm -f "\$CONTAINER_NAME" >/dev/null 2>&1 || true
+        if docker container inspect "\$BACKUP_NAME" >/dev/null 2>&1; then
+            docker rename "\$BACKUP_NAME" "\$CONTAINER_NAME"
+            docker start "\$CONTAINER_NAME" >/dev/null
+            echo "Rollback complete: restored previous container \$CONTAINER_NAME." >&2
+        fi
+    fi
+    exit "\$exit_code"
+}
+trap rollback_on_error ERR
+
+# 1. Ensure shared Docker network exists (allows Nginx -> deployverse-backend DNS)
+docker network inspect "\$DOCKER_NET" >/dev/null 2>&1 || docker network create "\$DOCKER_NET"
+
+# 2. Authenticate to ECR using EC2 IAM role (DeployVerse-EC2-ECR-Role) if aws CLI is present
+if command -v aws >/dev/null 2>&1; then
+    aws ecr get-login-password --region "\$AWS_REGION" | docker login --username AWS --password-stdin "\$ECR_REGISTRY"
+fi
+
+# 3. Resolve target host port & validate against collisions
+is_port_free() {
+    local p="\$1"
+    ! ss -tuln | awk '{print \$5}' | grep -qE "[:.]\${p}\$"
+}
+
+if [ "\$REQ_PORT" = "auto" ] || [ -z "\$REQ_PORT" ]; then
+    FINAL_PORT=\$(docker port "\$CONTAINER_NAME" "\${CONTAINER_PORT}/tcp" 2>/dev/null | head -n1 | awk -F: '{print \$NF}' || true)
+    if [ -z "\$FINAL_PORT" ]; then
+        FINAL_PORT=\$(docker inspect -f '{{range \$p, \$conf := .NetworkSettings.Ports}}{{if \$conf}}{{(index \$conf 0).HostPort}} {{end}}{{end}}' "\$CONTAINER_NAME" 2>/dev/null | awk '{print \$1}' || true)
+    fi
+    if [ -z "\$FINAL_PORT" ]; then
+        for p in \$(seq 8081 8199); do
+            if is_port_free "\$p"; then
+                FINAL_PORT="\$p"
+                break
+            fi
+        done
+    fi
+else
+    if ! echo "\$REQ_PORT" | grep -qE '^[0-9]+\$' || { [ "\$REQ_PORT" -lt 1024 ] && [ "\$REQ_PORT" -ne 80 ] && [ "\$REQ_PORT" -ne 443 ]; } || [ "\$REQ_PORT" -gt 65535 ]; then
+        echo "ERROR: Invalid DEPLOY_PORT '\$REQ_PORT'" >&2
+        exit 1
+    fi
+    OWNER=\$(docker ps --filter "publish=\$REQ_PORT" --format '{{.Names}}' | head -n1 || true)
+    if [ -n "\$OWNER" ] && [ "\$OWNER" != "\$CONTAINER_NAME" ]; then
+        echo "ERROR: Port \$REQ_PORT is already used by another container: \$OWNER" >&2
+        exit 1
+    fi
+    if [ -z "\$OWNER" ] && ! is_port_free "\$REQ_PORT"; then
+        echo "ERROR: Port \$REQ_PORT is already in use on EC2 host." >&2
+        exit 1
+    fi
+    FINAL_PORT="\$REQ_PORT"
+fi
+
+if [ -z "\${FINAL_PORT:-}" ]; then
+    echo "ERROR: No free deployment port available." >&2
+    exit 1
+fi
+
+# 4. Pull new image (existing container remains untouched if pull fails)
+docker pull "\$ECR_IMAGE"
+
+# 5. Start & health-check candidate container on an ephemeral staging port first
+STAGING_PORT=""
+for p in \$(seq 18081 18199); do
+    if is_port_free "\$p"; then
+        STAGING_PORT="\$p"
+        break
+    fi
+done
+
+if [ -z "\$STAGING_PORT" ]; then
+    echo "ERROR: No free staging port available." >&2
+    exit 1
+fi
+
+docker rm -f "\$CANDIDATE_NAME" >/dev/null 2>&1 || true
+docker run -d --name "\$CANDIDATE_NAME" --network "\$DOCKER_NET" -p "127.0.0.1:\${STAGING_PORT}:\${CONTAINER_PORT}" "\$ECR_IMAGE"
+
+for i in \$(seq 1 10); do
+    if curl -fsS "http://127.0.0.1:\${STAGING_PORT}/healthz" >/dev/null 2>&1 || curl -fsS -o /dev/null "http://127.0.0.1:\${STAGING_PORT}/" 2>/dev/null; then
+        break
+    fi
+    if [ "\$i" -eq 10 ]; then
+        echo "ERROR: Candidate container failed health check; keeping existing deployment untouched." >&2
+        docker logs "\$CANDIDATE_NAME" >&2 || true
+        exit 1
+    fi
+    sleep 2
+done
+docker rm -f "\$CANDIDATE_NAME" >/dev/null 2>&1 || true
+
+# 6. Candidate passed: preserve previous container for rollback before swapping
+docker rm -f "\$BACKUP_NAME" >/dev/null 2>&1 || true
+if docker container inspect "\$CONTAINER_NAME" >/dev/null 2>&1; then
+    docker rename "\$CONTAINER_NAME" "\$BACKUP_NAME"
+    docker stop "\$BACKUP_NAME" >/dev/null 2>&1 || true
+fi
+SWAP_ACTIVE=1
+
+docker run -d --name "\$CONTAINER_NAME" --network "\$DOCKER_NET" --restart unless-stopped -p "\${FINAL_PORT}:\${CONTAINER_PORT}" "\$ECR_IMAGE"
+for i in \$(seq 1 10); do
+    if [ "\$(docker inspect -f '{{.State.Running}}' "\$CONTAINER_NAME" 2>/dev/null || echo false)" = "true" ] && { curl -fsS "http://127.0.0.1:\${FINAL_PORT}/healthz" >/dev/null 2>&1 || curl -fsS -o /dev/null "http://127.0.0.1:\${FINAL_PORT}/" 2>/dev/null; }; then
+        break
+    fi
+    if [ "\$i" -eq 10 ]; then
+        echo "ERROR: Final container failed health check on port \${FINAL_PORT}." >&2
+        docker logs "\$CONTAINER_NAME" >&2 || true
+        exit 1
+    fi
+    sleep 2
+done
+
+SWAP_ACTIVE=0
+docker rm -f "\$BACKUP_NAME" >/dev/null 2>&1 || true
+docker ps --filter "name=^\${CONTAINER_NAME}\$" --filter "status=running" --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"
+echo "DV_FINAL_PORT=\$FINAL_PORT"
+"""
+
+                    writeFile(file: '.dv-deploy.sh', text: remoteScript)
+                    try {
+                        withCredentials([
+                            usernamePassword(
+                                credentialsId: 'aws-credentials',
+                                usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                passwordVariable: 'AWS_SECRET_ACCESS_KEY'
+                            ),
+                            sshUserPrivateKey(
+                                credentialsId: 'ec2-ssh-key',
+                                keyFileVariable: 'EC2_SSH_KEY',
+                                usernameVariable: 'EC2_SSH_USER'
+                            )
+                        ]) {
+                            withEnv([
+                                "AWS_DEFAULT_REGION=${region}",
+                                "EC2_HOST=${ec2Host}",
+                                "ECR_REGISTRY=${ecrRegistry}"
+                            ]) {
+                                def deployOut = ''
+                                if (isUnix()) {
+                                    sh 'ssh -i "$EC2_SSH_KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$EC2_SSH_USER@$EC2_HOST" "command -v aws >/dev/null 2>&1" || aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | ssh -i "$EC2_SSH_KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$EC2_SSH_USER@$EC2_HOST" "docker login --username AWS --password-stdin $ECR_REGISTRY"'
+                                    deployOut = sh(script: 'ssh -i "$EC2_SSH_KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$EC2_SSH_USER@$EC2_HOST" "bash -s" < .dv-deploy.sh', returnStdout: true)
+                                } else {
+                                    bat '''@echo off
+ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "command -v aws >/dev/null 2>&1" || aws ecr get-login-password --region "%AWS_DEFAULT_REGION%" | ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "docker login --username AWS --password-stdin %ECR_REGISTRY%"
+'''
+                                    deployOut = bat(script: '@ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "bash -s" < .dv-deploy.sh', returnStdout: true)
+                                }
+                                echo deployOut
+
+                                def m = (deployOut =~ /DV_FINAL_PORT=(\d+)/)
+                                if (!m) {
+                                    error('Deployment failed: DV_FINAL_PORT could not be extracted from EC2 deployment output.')
+                                }
+                                def finalPort = m[0][1]
+                                def finalPortNum = finalPort.toInteger()
+                                if (finalPortNum < 1 || finalPortNum > 65535) {
+                                    error("Deployment failed: Extracted DV_FINAL_PORT '${finalPort}' is outside valid port range 1-65535.")
+                                }
+                                env.DV_DEPLOY_URL = "http://${ec2Host}:${finalPort}"
+
+                                // 7. Validate EC2 Security Group / external reachability from Jenkins
+                                runCmd(isUnix()
+                                    ? "curl -fsS --max-time 10 \"${env.DV_DEPLOY_URL}/\" >/dev/null || (echo 'ERROR: EC2 local health passed, but ${env.DV_DEPLOY_URL} is unreachable from Jenkins. Check EC2 Security Group inbound TCP ${finalPort}.' >&2; exit 1)"
+                                    : """@echo off
+curl.exe -fsS --max-time 10 "${env.DV_DEPLOY_URL}/" >nul || (echo ERROR: EC2 local health passed, but ${env.DV_DEPLOY_URL} is unreachable from Jenkins. Check EC2 Security Group inbound TCP ${finalPort}. & exit /b 1)
+""")
+                            }
+                        }
+                    } finally {
+                        runCmd(isUnix() ? 'rm -f .dv-deploy.sh' : '@if exist .dv-deploy.sh del /q .dv-deploy.sh')
+                    }
+                }
+            }
+        }
+
+        // STAGE 9: REPORT
         stage('Report') {
             steps {
                 script {
-                    echo '========== DEPLOYVERSE PIPELINE REPORT =========='
+                    def repoShort = params.REPO_URL
+                        .replaceAll(/.*github\.com\//, '')
+                        .replaceAll(/\.git$/, '')
+                    def deployedUrl = env.DV_DEPLOY_URL ?: 'http://localhost:8081'
+                    def finalImage  = env.DV_ECR_IMAGE ?: env.DV_IMAGE_LATEST
 
-                    echo "Repository: ${params.REPO_URL}"
-                    echo "Branch: ${params.BRANCH}"
-                    echo "Build Number: ${env.BUILD_NUMBER}"
-                    echo "Docker Image: ${env.DV_IMAGE_FULL}"
-                    echo "Result: ${currentBuild.currentResult}"
+                    echo '========== DEPLOYVERSE PIPELINE REPORT =========='
+                    echo "Repository   : ${params.REPO_URL}"
+                    echo "Branch       : ${params.BRANCH}"
+                    echo "Build Number : ${env.BUILD_NUMBER}"
+                    echo "Docker Image : ${finalImage} (${env.DV_IMAGE_FULL})"
+                    echo "Deploy URL   : ${deployedUrl}"
+                    echo "Result       : ${currentBuild.currentResult}"
 
                     currentBuild.description =
-                        "Image=${env.DV_IMAGE_FULL} | " +
-                        "Repo=${params.REPO_URL} | " +
-                        "Docker Build Successful"
+                        "repo=${repoShort} | " +
+                        "type=${env.DV_PROJECT_TYPE} | " +
+                        "image=${finalImage} | " +
+                        "url=${deployedUrl}"
                 }
             }
         }
     }
 
-    // POST BUILD ACTIONS
     post {
         success {
             echo '======================================'
@@ -309,14 +764,12 @@ CMD ["nginx", "-g", "daemon off;"]
             echo 'Docker image created and verified.'
             echo '======================================'
         }
-
         failure {
             echo '======================================'
             echo 'PIPELINE FAILED!'
             echo 'Check the first ERROR in Console Output.'
             echo '======================================'
         }
-
         always {
             echo "Build URL: ${env.BUILD_URL}"
         }

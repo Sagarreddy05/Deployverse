@@ -23,10 +23,13 @@ dist-ssr/
 # NOTE: .env.production is intentionally NOT listed here.
 # It must be present in the build context so Vite can read VITE_API_URL="".
 
-# Logs and temporary files
+# Logs, backups, and temporary files
 *.log
+*.bak
+*.backup*
 npm-debug.log*
 .cache/
+.git/
 
 # OS files
 .DS_Store

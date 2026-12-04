@@ -120,12 +120,13 @@ export const getJenkinsHistory = async () => {
     return data;
 };
 
-// project is optional — pass the selected project to send its repo URL + branch
-// to Jenkins via the backend trigger endpoint.
+// project is optional — pass the selected project to send its repo URL, branch,
+// and target_dir to Jenkins via the backend trigger endpoint.
 export const triggerJenkins = async (project) => {
     const body = {};
     if (project?.repository_url) body.repository_url = project.repository_url;
     if (project?.branch)         body.branch          = project.branch;
+    if (project?.target_dir)     body.target_dir      = project.target_dir;
 
     const response = await fetch(`${API_URL}/api/jenkins/trigger`, {
         method: "POST",

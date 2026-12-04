@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
     getProjects,
     createProject,
@@ -15,7 +15,7 @@ import Topbar      from "../components/Topbar";
 import PipelineViz from "../components/PipelineViz";
 import ProjectCard from "./Components/ProjectCard";
 
-/* â”€â”€ Inline SVG icons â”€â”€ */
+/* Ã¢â€â‚¬Ã¢â€â‚¬ Inline SVG icons Ã¢â€â‚¬Ã¢â€â‚¬ */
 const IcoPlus = () => (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
         <path d="M6 1v10M1 6h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
@@ -48,7 +48,7 @@ const IcoExternalLink = () => (
     </svg>
 );
 
-/* â”€â”€ Stage status dot â”€â”€ */
+/* Ã¢â€â‚¬Ã¢â€â‚¬ Stage status dot Ã¢â€â‚¬Ã¢â€â‚¬ */
 const StageDot = ({ status }) => {
     const color =
         status === "SUCCESS"    ? "#22c55e" :
@@ -66,7 +66,7 @@ const StageDot = ({ status }) => {
     );
 };
 
-/* â”€â”€ Helper: is message an error? â”€â”€ */
+/* Ã¢â€â‚¬Ã¢â€â‚¬ Helper: is message an error? Ã¢â€â‚¬Ã¢â€â‚¬ */
 const isError = (msg) => {
     if (!msg) return false;
     const l = msg.toLowerCase();
@@ -77,12 +77,13 @@ const isError = (msg) => {
 
 function Dashboard({ user, onLogout }) {
 
-    /* â”€â”€ State â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ State Ã¢â€â‚¬Ã¢â€â‚¬ */
     const [projects,       setProjects]       = useState([]);
     const [showForm,       setShowForm]       = useState(false);
     const [name,           setName]           = useState("");
     const [repositoryUrl,  setRepositoryUrl]  = useState("");
     const [branch,         setBranch]         = useState("main");
+    const [targetDir,      setTargetDir]      = useState(".");
     const [message,        setMessage]        = useState("");
     const [loading,        setLoading]        = useState(false);
 
@@ -99,14 +100,14 @@ function Dashboard({ user, onLogout }) {
     const logsEndRef = useRef(null);
     const pollRef    = useRef(null);
 
-    /* â”€â”€ Auto-scroll logs â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Auto-scroll logs Ã¢â€â‚¬Ã¢â€â‚¬ */
     useEffect(() => {
         if (showLogs && logsEndRef.current) {
             logsEndRef.current.scrollIntoView({ behavior: "smooth" });
         }
     }, [buildLogs, showLogs]);
 
-    /* â”€â”€ Load Jenkins data â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Load Jenkins data Ã¢â€â‚¬Ã¢â€â‚¬ */
     const loadJenkinsData = async () => {
         try {
             const [statusData, historyData] = await Promise.all([
@@ -121,7 +122,7 @@ function Dashboard({ user, onLogout }) {
         }
     };
 
-    /* â”€â”€ Load build logs and stages â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Load build logs and stages Ã¢â€â‚¬Ã¢â€â‚¬ */
     const loadLogs = async (buildNum = "lastBuild") => {
         setLogsLoading(true);
         try {
@@ -138,7 +139,7 @@ function Dashboard({ user, onLogout }) {
         }
     };
 
-    /* â”€â”€ Fast polling (5 s) while a build is running â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Fast polling (5 s) while a build is running Ã¢â€â‚¬Ã¢â€â‚¬ */
     const startFastPoll = () => {
         if (pollRef.current) clearInterval(pollRef.current);
         pollRef.current = setInterval(async () => {
@@ -166,14 +167,14 @@ function Dashboard({ user, onLogout }) {
 
     useEffect(() => { loadProjects(); }, [user.id]);
 
-    /* â”€â”€ 15-second steady-state poll â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ 15-second steady-state poll Ã¢â€â‚¬Ã¢â€â‚¬ */
     useEffect(() => {
         loadJenkinsData();
         const id = setInterval(loadJenkinsData, 15000);
         return () => { clearInterval(id); if (pollRef.current) clearInterval(pollRef.current); };
     }, []);
 
-    /* â”€â”€ Start fast poll when build begins running â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Start fast poll when build begins running Ã¢â€â‚¬Ã¢â€â‚¬ */
     useEffect(() => {
         if (jenkinsBuild?.building && !pollRef.current) {
             startFastPoll();
@@ -181,12 +182,12 @@ function Dashboard({ user, onLogout }) {
         }
     }, [jenkinsBuild?.building]);
 
-    /* â”€â”€ Derived stats â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Derived stats Ã¢â€â‚¬Ã¢â€â‚¬ */
     const successBuilds = jenkinsHistory.filter(b => b.result === "SUCCESS").length;
     const failedBuilds  = jenkinsHistory.filter(b => b.result === "FAILURE").length;
     const deployUrl     = jenkinsBuild?.deployUrl || null;
 
-    /* â”€â”€ Handlers â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Handlers Ã¢â€â‚¬Ã¢â€â‚¬ */
     const handleAddProject = async (event) => {
         event.preventDefault();
         setMessage("");
@@ -197,11 +198,13 @@ function Dashboard({ user, onLogout }) {
                 name,
                 repository_url: repositoryUrl,
                 branch,
+                target_dir: targetDir,
             });
             setMessage(data.message);
             setName("");
             setRepositoryUrl("");
             setBranch("main");
+            setTargetDir(".");
             setShowForm(false);
             await loadProjects();
         } catch (error) {
@@ -213,7 +216,7 @@ function Dashboard({ user, onLogout }) {
 
     const handleDeploy = async (project) => {
         try {
-            setMessage(`Triggering Jenkins pipeline for "${project.name}"â€¦`);
+            setMessage(`Triggering Jenkins pipeline for "${project.name}"Ã¢â‚¬Â¦`);
             setBuildLogs("");
             setPipelineStages([]);
             setShowLogs(true);
@@ -243,7 +246,7 @@ function Dashboard({ user, onLogout }) {
         }
     };
 
-    /* â”€â”€ Build status color helpers â”€â”€ */
+    /* Ã¢â€â‚¬Ã¢â€â‚¬ Build status color helpers Ã¢â€â‚¬Ã¢â€â‚¬ */
     const buildResultColor = (result) =>
         result === "SUCCESS" ? "#22c55e" :
         result === "FAILURE" ? "#ef4444" :
@@ -274,7 +277,7 @@ function Dashboard({ user, onLogout }) {
                 {/* Content */}
                 <main className="dash-content">
 
-                    {/* â•â• HERO â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â HERO Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     <section className="dash-hero" aria-label="Dashboard overview">
 
                         <div className="hero-kicker" aria-hidden="true">
@@ -316,7 +319,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* â•â• STATS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â STATS Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     <section className="stats-strip" aria-label="Key statistics">
 
                         <div className="stat-cell">
@@ -350,7 +353,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* â•â• ADD PROJECT PANEL â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â ADD PROJECT PANEL Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {showForm && (
                         <div
                             className="add-panel"
@@ -368,7 +371,7 @@ function Dashboard({ user, onLogout }) {
                                     onClick={() => setShowForm(false)}
                                     aria-label="Close panel"
                                 >
-                                    Ã—
+                                    Ãƒâ€”
                                 </button>
                             </div>
 
@@ -419,6 +422,23 @@ function Dashboard({ user, onLogout }) {
                                         />
                                     </div>
 
+                                    <div className="form-grp">
+                                        <label className="form-lbl" htmlFor="proj-target-dir">
+                                            Target Directory
+                                            <span style={{ color: "#6b7280", fontWeight: 400, marginLeft: "0.4rem", fontSize: "0.72rem" }}>
+                                                (use &quot;.&quot; for repo root)
+                                            </span>
+                                        </label>
+                                        <input
+                                            id="proj-target-dir"
+                                            className="form-inp"
+                                            type="text"
+                                            placeholder=". or Backend or src/app"
+                                            value={targetDir}
+                                            onChange={(e) => setTargetDir(e.target.value)}
+                                        />
+                                    </div>
+
                                     <div className="form-actions">
                                         <button
                                             type="button"
@@ -432,7 +452,7 @@ function Dashboard({ user, onLogout }) {
                                             className="btn-primary"
                                             disabled={loading}
                                         >
-                                            {loading ? "Addingâ€¦" : "Add Project"}
+                                            {loading ? "Adding\u2026" : "Add Project"}
                                         </button>
                                     </div>
 
@@ -442,7 +462,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* â•â• NOTIFICATION â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â NOTIFICATION Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {message && (
                         <div
                             className={`notify ${isError(message) ? "err" : "ok"}`}
@@ -450,14 +470,14 @@ function Dashboard({ user, onLogout }) {
                             aria-live="polite"
                         >
                             <span aria-hidden="true">
-                                {isError(message) ? "âœ•" : "âœ“"}
+                                {isError(message) ? "Ã¢Å“â€¢" : "Ã¢Å“â€œ"}
                             </span>
                             {message}
                         </div>
                     )}
 
 
-                    {/* â•â• JENKINS STATUS BANNER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â JENKINS STATUS BANNER Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {(jenkinsBuild || jenkinsError) && (
                         <div style={{
                             padding: "0.75rem 1rem",
@@ -477,17 +497,17 @@ function Dashboard({ user, onLogout }) {
                             flexWrap: "wrap",
                         }}>
                             {jenkinsError ? (
-                                <span style={{ color: "#ef4444" }}>âš  Jenkins: {jenkinsError}</span>
+                                <span style={{ color: "#ef4444" }}>Ã¢Å¡Â  Jenkins: {jenkinsError}</span>
                             ) : (
                                 <span>
                                     Jenkins Build{" "}
                                     <strong>#{jenkinsBuild.number}</strong>
-                                    {" â€” "}
+                                    {" Ã¢â‚¬â€ "}
                                     <span style={{
                                         color: buildResultColor(jenkinsBuild.result),
                                         fontWeight: 700,
                                     }}>
-                                        {jenkinsBuild.building ? "Runningâ€¦" : (jenkinsBuild.result || "Unknown")}
+                                        {jenkinsBuild.building ? "RunningÃ¢â‚¬Â¦" : (jenkinsBuild.result || "Unknown")}
                                     </span>
                                     {jenkinsBuild.projectType && (
                                         <span style={{ color: "#94a3b8", marginLeft: "0.5rem" }}>
@@ -501,7 +521,7 @@ function Dashboard({ user, onLogout }) {
                                     <span style={{
                                         fontSize: "0.72rem", color: "#f59e0b",
                                         animation: "pulse 1.2s ease-in-out infinite"
-                                    }}>âŸ³ Buildingâ€¦</span>
+                                    }}>Ã¢Å¸Â³ BuildingÃ¢â‚¬Â¦</span>
                                 )}
                                 <button
                                     onClick={() => { setShowLogs(!showLogs); if (!showLogs) loadLogs(); }}
@@ -519,7 +539,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* â•â• DEPLOY URL BANNER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â DEPLOY URL BANNER Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {deployUrl && deployUrl !== "not deployed" && (
                         <div style={{
                             padding: "0.75rem 1rem",
@@ -532,7 +552,7 @@ function Dashboard({ user, onLogout }) {
                             gap: "0.8rem",
                             marginBottom: "1rem",
                         }}>
-                            <span style={{ color: "#22c55e", fontWeight: 700, fontSize: "1rem" }}>âœ“</span>
+                            <span style={{ color: "#22c55e", fontWeight: 700, fontSize: "1rem" }}>Ã¢Å“â€œ</span>
                             <div>
                                 <div style={{ color: "#94a3b8", fontSize: "0.72rem", marginBottom: "0.2rem" }}>
                                     APPLICATION DEPLOYED
@@ -568,7 +588,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* â•â• PIPELINE STAGE TRACKER â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â PIPELINE STAGE TRACKER Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {pipelineStages.length > 0 && (
                         <div style={{
                             background: "rgba(255,255,255,0.03)",
@@ -606,7 +626,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* â•â• LIVE BUILD LOGS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â LIVE BUILD LOGS Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     {showLogs && (
                         <div style={{
                             background: "#0d1117",
@@ -626,9 +646,9 @@ function Dashboard({ user, onLogout }) {
                             }}>
                                 <span style={{ color: "#94a3b8", fontSize: "0.75rem", fontWeight: 600 }}>
                                     BUILD CONSOLE OUTPUT
-                                    {jenkinsBuild?.number && ` â€” Build #${jenkinsBuild.number}`}
+                                    {jenkinsBuild?.number && ` Ã¢â‚¬â€ Build #${jenkinsBuild.number}`}
                                     {jenkinsBuild?.building && (
-                                        <span style={{ color: "#f59e0b", marginLeft: "0.5rem" }}>â— LIVE</span>
+                                        <span style={{ color: "#f59e0b", marginLeft: "0.5rem" }}>Ã¢â€”Â LIVE</span>
                                     )}
                                 </span>
                                 <div style={{ display: "flex", gap: "0.4rem" }}>
@@ -642,7 +662,7 @@ function Dashboard({ user, onLogout }) {
                                             color: "#e2e8f0", cursor: "pointer", fontSize: "0.72rem"
                                         }}
                                     >
-                                        â†º Refresh
+                                        Ã¢â€ Âº Refresh
                                     </button>
                                     <button
                                         onClick={() => setShowLogs(false)}
@@ -670,16 +690,16 @@ function Dashboard({ user, onLogout }) {
                                 wordBreak: "break-word",
                             }}>
                                 {logsLoading && !buildLogs ? (
-                                    <span style={{ color: "#6b7280" }}>Loading console outputâ€¦</span>
+                                    <span style={{ color: "#6b7280" }}>Loading console outputÃ¢â‚¬Â¦</span>
                                 ) : buildLogs ? (
                                     <>
                                         {buildLogs
                                             .split("\n")
                                             .map((line, i) => {
                                                 const isStage  = line.includes("STAGE") && line.includes("===");
-                                                const isOk     = line.includes("âœ…") || line.includes("DEPLOYED") || line.includes("SUCCEEDED");
-                                                const isFail   = line.includes("âŒ") || line.includes("FAILED") || line.includes("ERROR");
-                                                const isWarn   = line.includes("âš ") || line.includes("WARNING");
+                                                const isOk     = line.includes("Ã¢Å“â€¦") || line.includes("DEPLOYED") || line.includes("SUCCEEDED");
+                                                const isFail   = line.includes("Ã¢ÂÅ’") || line.includes("FAILED") || line.includes("ERROR");
+                                                const isWarn   = line.includes("Ã¢Å¡Â ") || line.includes("WARNING");
                                                 const color    = isOk ? "#22c55e" : isFail ? "#ef4444" : isWarn ? "#f59e0b" : isStage ? "#38bdf8" : "inherit";
                                                 return (
                                                     <div key={i} style={{ color }}>
@@ -698,7 +718,7 @@ function Dashboard({ user, onLogout }) {
                     )}
 
 
-                    {/* â•â• PROJECTS â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â PROJECTS Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     <section className="projects-section" aria-label="Your projects">
                         <div className="sec-head">
                             <div className="sec-head-left">
@@ -757,7 +777,7 @@ function Dashboard({ user, onLogout }) {
                     </section>
 
 
-                    {/* â•â• PIPELINE â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+                    {/* Ã¢â€¢ÂÃ¢â€¢Â PIPELINE Ã¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢ÂÃ¢â€¢Â */}
                     <PipelineViz build={jenkinsBuild} />
 
                 </main>

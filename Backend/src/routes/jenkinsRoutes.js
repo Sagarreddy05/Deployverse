@@ -106,6 +106,7 @@ router.post("/trigger", async (req, res) => {
     // ── Read and validate optional project parameters from request body ───────
     const rawRepoUrl   = req.body?.repository_url || "";
     const rawBranch    = req.body?.branch          || "";
+    const rawTargetDir = req.body?.target_dir      || ".";
 
     // Validate GitHub URL if provided — must be a plain https://github.com URL.
     // This prevents arbitrary shell injection or unintended SCM targets.
@@ -134,6 +135,13 @@ router.post("/trigger", async (req, res) => {
         ? rawBranch.replace(/[^a-zA-Z0-9._\-\/]/g, "").slice(0, 100) || "main"
         : "";
 
+    // Validate target_dir — only safe path characters, no ..
+    const targetDir = rawTargetDir
+        .replace(/\.\./g, "")               // block path traversal
+        .replace(/[^a-zA-Z0-9._\-\/\\]/g, "") // safe chars only
+        .replace(/^[\/\\]+/, "")            // no leading slashes
+        .slice(0, 200) || ".";
+
     try {
         // Step 1: Obtain CSRF crumb
         const crumb = await fetchCrumb(baseUrl, headers);
@@ -149,15 +157,17 @@ router.post("/trigger", async (req, res) => {
         // (application/x-www-form-urlencoded), NOT from the URL query string.
         // The `delay` quiet-period is kept in the query string as Jenkins expects.
         const formBody = new URLSearchParams();
-        if (repoUrl) formBody.set("REPO_URL", repoUrl);
-        if (branch)  formBody.set("BRANCH",   branch);
+        if (repoUrl)   formBody.set("REPO_URL",   repoUrl);
+        if (branch)    formBody.set("BRANCH",     branch);
+        if (targetDir) formBody.set("TARGET_DIR", targetDir);
 
         const triggerUrl = `${baseUrl}/${jobPath}/buildWithParameters?delay=0sec`;
 
         console.log("Triggering Jenkins job:", triggerUrl.replace(/\/\/[^@]+@/, "//***@"));
         console.log("  Form body:", formBody.toString());
-        if (repoUrl) console.log("  REPO_URL:", repoUrl);
-        if (branch)  console.log("  BRANCH:",   branch);
+        if (repoUrl)   console.log("  REPO_URL:  ", repoUrl);
+        if (branch)    console.log("  BRANCH:    ", branch);
+        if (targetDir) console.log("  TARGET_DIR:", targetDir);
 
         const triggerResponse = await fetch(triggerUrl, {
             method: "POST",
@@ -216,12 +226,43 @@ router.post("/trigger", async (req, res) => {
         // ── Any other status is a genuine failure ────────────────────────────
         const errorText = await triggerResponse.text().catch(() => "");
 
+        // Temporary diagnostic logging for Jenkins failure responses.
+        // Convert HTML into plain visible text, but keep all raw output away from
+        // the response returned to the dashboard.
+        const visibleText = errorText
+            .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+            .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/&nbsp;/gi, " ")
+            .replace(/&amp;/gi, "&")
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .replace(/&#0*39;/g, "'")
+            .replace(/&quot;/gi, '"')
+            .replace(/\\s+/g, " ")
+            .trim();
+
+        const exceptionLines = errorText
+            .replace(/<[^>]+>/g, " ")
+            .replace(/&amp;/gi, "&")
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .split(/\r?\n/)
+            .map(line => line.replace(/\s+/g, " ").trim())
+            .filter(line => /exception|stack trace|caused by|error|jenkins/i.test(line))
+            .slice(-40)
+            .join("\n");
+
         console.error("Jenkins trigger failed:", {
             status,
-            url:      triggerUrl,
-            location,
-            response: errorText.slice(0, 500)
+            url:      triggerResponse.url || triggerUrl,
+            location
         });
+        console.error("Jenkins response visible text:", visibleText.slice(0, 5000));
+        if (exceptionLines) {
+            console.error("Jenkins exception/stack trace:\n" + exceptionLines);
+        }
+        console.error("Jenkins response final 5000 chars:", errorText.slice(-5000));
 
         return res.status(502).json({
             status:  "error",
@@ -284,7 +325,7 @@ router.get("/status", async (req, res) => {
 
     try {
         const response = await fetch(
-            `${baseUrl}/${jobPath}/lastBuild/api/json?tree=number,result,building,timestamp,url,displayName,duration`,
+            `${baseUrl}/${jobPath}/lastBuild/api/json?tree=number,result,building,timestamp,url,displayName,duration,description`,
             { headers, signal: AbortSignal.timeout(15000) }
         );
 
@@ -356,7 +397,7 @@ router.get("/history", async (req, res) => {
 
     try {
         const response = await fetch(
-            `${baseUrl}/${jobPath}/api/json?tree=builds[number,result,building,timestamp,url,displayName,duration]{0,10}`,
+            `${baseUrl}/${jobPath}/api/json?tree=builds[number,result,building,timestamp,url,displayName,duration,description]{0,10}`,
             { headers, signal: AbortSignal.timeout(15000) }
         );
 

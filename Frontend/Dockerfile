@@ -26,14 +26,18 @@ RUN npm run build
 # ── Stage 2: Serve ────────────────────────────────────────────────────────────
 FROM nginx:alpine
 
-# Remove the default nginx config and replace with ours
-RUN rm /etc/nginx/conf.d/default.conf
+# Remove the default nginx config and render ours via nginx template entrypoint
+# so NGINX_LOCAL_RESOLVERS is populated from /etc/resolv.conf at startup.
+RUN rm -f /etc/nginx/conf.d/default.conf
+
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
+ENV NGINX_ENVSUBST_FILTER=^NGINX_LOCAL_RESOLVERS$
 
 # Copy built static assets
 COPY --from=build /app/dist /usr/share/nginx/html
 
-# Copy custom nginx configuration
-COPY nginx.conf /etc/nginx/conf.d/deployverse.conf
+# Copy custom nginx configuration template
+COPY nginx.conf /etc/nginx/templates/deployverse.conf.template
 
 EXPOSE 80
 

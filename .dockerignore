@@ -1,0 +1,28 @@
+# DeployVerse Root — .dockerignore
+# Prevents large/sensitive host artifacts from being sent to Docker daemon.
+
+.git/
+.github/
+**/node_modules/
+**/dist/
+**/dist-ssr/
+
+# Local Jenkins home/scripts and Kubernetes manifests
+Jenkins/
+k8s/
+
+# Local env, database, and backup files
+.env
+.env.*
+.backend-recreate.env
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.backup*
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db

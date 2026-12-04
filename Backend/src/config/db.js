@@ -1,4 +1,4 @@
-﻿const sqlite3 = require("sqlite3").verbose();
+const sqlite3 = require("sqlite3").verbose();
 
 const db = new sqlite3.Database(process.env.DATA_DIR ? require("path").join(process.env.DATA_DIR, "deployverse.db") : "./deployverse.db", (err) => {
     if (err) {
@@ -26,10 +26,19 @@ db.serialize(() => {
             name TEXT NOT NULL,
             repository_url TEXT NOT NULL,
             branch TEXT DEFAULT 'main',
+            target_dir TEXT DEFAULT '.',
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id)
         )
     `);
+
+    // Migration: add target_dir to existing databases that pre-date this column.
+    // ALTER TABLE ADD COLUMN is idempotent in SQLite (error is silently swallowed).
+    db.run(`ALTER TABLE projects ADD COLUMN target_dir TEXT DEFAULT '.'`, (err) => {
+        if (err && !err.message.includes("duplicate column")) {
+            console.error("Migration warning (target_dir):", err.message);
+        }
+    });
 
     db.run(`
         CREATE TABLE IF NOT EXISTS deployments (

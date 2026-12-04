@@ -2,7 +2,7 @@ const db = require("../config/db");
 
 // Create project
 const createProject = (req, res) => {
-    const { user_id, name, repository_url, branch } = req.body;
+    const { user_id, name, repository_url, branch, target_dir } = req.body;
 
     if (!user_id || !name || !repository_url) {
         return res.status(400).json({
@@ -10,17 +10,18 @@ const createProject = (req, res) => {
         });
     }
 
-    const projectBranch = branch || "main";
+    const projectBranch    = branch     || "main";
+    const projectTargetDir = target_dir || ".";
 
     const sql = `
         INSERT INTO projects
-        (user_id, name, repository_url, branch)
-        VALUES (?, ?, ?, ?)
+        (user_id, name, repository_url, branch, target_dir)
+        VALUES (?, ?, ?, ?, ?)
     `;
 
     db.run(
         sql,
-        [user_id, name, repository_url, projectBranch],
+        [user_id, name, repository_url, projectBranch, projectTargetDir],
         function (err) {
             if (err) {
                 console.error("Project creation error:", err.message);
