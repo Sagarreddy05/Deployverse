@@ -107,8 +107,8 @@ pipeline {
         )
         string(
             name: 'AWS_ACCOUNT_ID',
-            defaultValue: '',
-            description: '12-digit AWS Account ID for ECR (leave blank to skip AWS deploy)'
+            defaultValue: '835275507880',
+            description: '12-digit AWS Account ID for ECR (leave blank to skip AWS ECR push/deploy)'
         )
         string(
             name: 'AWS_REGION',
@@ -127,12 +127,12 @@ pipeline {
         )
         string(
             name: 'DEPLOY_PORT',
-            defaultValue: 'auto',
+            defaultValue: '8081',
             description: 'EC2 host port (e.g. 8081) or "auto" to reuse/allocate a free port'
         )
         string(
             name: 'CONTAINER_PORT',
-            defaultValue: 'auto',
+            defaultValue: '80',
             description: 'Container exposed port (e.g. 80, 5000) or "auto" to detect from Dockerfile/project'
         )
     }
