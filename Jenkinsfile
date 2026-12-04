@@ -494,8 +494,12 @@ aws ecr get-login-password --region "${region}" | docker login --username AWS --
 
                     runCmd("docker tag \"${env.DV_IMAGE_FULL}\" \"${ecrTagged}\"")
                     runCmd("docker tag \"${env.DV_IMAGE_FULL}\" \"${ecrLatest}\"")
-                    runCmd("docker push \"${ecrTagged}\"")
-                    runCmd("docker push \"${ecrLatest}\"")
+                    retry(3) {
+                        runCmd("docker push \"${ecrTagged}\"")
+                    }
+                    retry(3) {
+                        runCmd("docker push \"${ecrLatest}\"")
+                    }
                     echo "Pushed image to ECR: ${ecrTagged}"
                 }
             }
