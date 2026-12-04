@@ -50,13 +50,24 @@ def readPackageMeta(String pkgPath) {
     return meta
 }
 
+@NonCPS
+def parseExposedPortFromText(String content, String fallbackPort) {
+    def m = (content =~ /(?m)^\s*EXPOSE\s+(\d+)/)
+    return m ? m[0][1].toString() : fallbackPort
+}
+
+@NonCPS
+def extractFinalPortFromOutput(String output) {
+    def m = ((output ?: '') =~ /DV_FINAL_PORT=(\d+)/)
+    return m ? m[0][1].toString() : ''
+}
+
 def extractExposedPort(String dockerfilePath, String fallbackPort) {
     if (!fileExists(dockerfilePath)) {
         return fallbackPort
     }
     def content = readFile(dockerfilePath)
-    def m = (content =~ /(?m)^\s*EXPOSE\s+(\d+)/)
-    return m ? m[0][1] : fallbackPort
+    return parseExposedPortFromText(content, fallbackPort)
 }
 
 def validateSafeInputs(Map cfg) {
@@ -721,11 +732,10 @@ ssh -i .dv-ssh-key -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SS
                                 }
                                 echo deployOut
 
-                                def m = (deployOut =~ /DV_FINAL_PORT=(\d+)/)
-                                if (!m) {
+                                def finalPort = extractFinalPortFromOutput(deployOut)
+                                if (!finalPort) {
                                     error('Deployment failed: DV_FINAL_PORT could not be extracted from EC2 deployment output.')
                                 }
-                                def finalPort = m[0][1]
                                 def finalPortNum = finalPort.toInteger()
                                 if (finalPortNum < 1 || finalPortNum > 65535) {
                                     error("Deployment failed: Extracted DV_FINAL_PORT '${finalPort}' is outside valid port range 1-65535.")
