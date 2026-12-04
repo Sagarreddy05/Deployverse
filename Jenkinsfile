@@ -15,7 +15,7 @@ def runCmd(String cmd) {
 
 // Parse package.json without readJSON (no extra Jenkins plugins required)
 def readPackageMeta(String pkgPath) {
-    def meta = [hasBuild: false, hasStart: false, isFrontend: false, outputDir: 'dist', main: 'index.js']
+    def meta = [hasBuild: false, hasStart: false, isFrontend: false, outputDir: 'dist', main: 'index.js', port: '5000', isJsonServer: false]
     if (!fileExists(pkgPath)) {
         return meta
     }
@@ -23,12 +23,16 @@ def readPackageMeta(String pkgPath) {
     withEnv(["DV_PKG_PATH=${pkgPath}"]) {
         def js = "const p=JSON.parse(require('fs').readFileSync(process.env.DV_PKG_PATH,'utf8'));" +
                  "const d=Object.assign({},p.dependencies||{},p.devDependencies||{});" +
+                 "const sc=(p&&p.scripts&&p.scripts.start)?String(p.scripts.start):'';" +
                  "const b=(p&&p.scripts&&p.scripts.build)?'1':'0';" +
-                 "const s=(p&&p.scripts&&p.scripts.start)?'1':'0';" +
+                 "const s=sc?'1':'0';" +
                  "const fe=(d.react||d.vite||d['react-dom']||d['@vitejs/plugin-react']||d['react-scripts']||b==='1')?'1':'0';" +
                  "const o=(p&&p.config&&p.config.outputDir)?p.config.outputDir:(d['react-scripts']&&!d.vite?'build':'dist');" +
                  "const m=(p&&p.main)?p.main:'index.js';" +
-                 "process.stdout.write([b,s,fe,o,m].join('|'));"
+                 "const pm=sc.match(/(?:--port|-p)\\s+(\\d+)/);" +
+                 "const pt=pm?pm[1]:'5000';" +
+                 "const jsn=(sc.includes('json-server')&&!sc.includes('--host'))?'1':'0';" +
+                 "process.stdout.write([b,s,fe,o,m,pt,jsn].join('|'));"
         if (isUnix()) {
             raw = sh(script: "node -e \"${js}\"", returnStdout: true).trim()
         } else {
@@ -36,11 +40,13 @@ def readPackageMeta(String pkgPath) {
         }
     }
     def parts = raw.tokenize('|')
-    if (parts.size() >= 1) { meta.hasBuild   = (parts[0] == '1') }
-    if (parts.size() >= 2) { meta.hasStart   = (parts[1] == '1') }
-    if (parts.size() >= 3) { meta.isFrontend = (parts[2] == '1') }
-    if (parts.size() >= 4) { meta.outputDir  = parts[3] }
-    if (parts.size() >= 5) { meta.main       = parts[4] }
+    if (parts.size() >= 1) { meta.hasBuild     = (parts[0] == '1') }
+    if (parts.size() >= 2) { meta.hasStart     = (parts[1] == '1') }
+    if (parts.size() >= 3) { meta.isFrontend   = (parts[2] == '1') }
+    if (parts.size() >= 4) { meta.outputDir    = parts[3] }
+    if (parts.size() >= 5) { meta.main         = parts[4] }
+    if (parts.size() >= 6) { meta.port         = parts[5] }
+    if (parts.size() >= 7) { meta.isJsonServer = (parts[6] == '1') }
     return meta
 }
 
@@ -398,9 +404,15 @@ CMD ["nginx", "-g", "daemon off;"]
                     } else {
                         echo "Dockerfile not found at ${dockerfilePath}. Generating Node.js backend Dockerfile."
                         def pkgMeta = readPackageMeta("${buildCtx}/package.json")
-                        def cmdLine = pkgMeta.hasStart
-                            ? '["npm", "start"]'
-                            : "[\"node\", \"${pkgMeta.main}\"]"
+                        def backendPort = pkgMeta.port ?: '5000'
+                        def cmdLine
+                        if (pkgMeta.isJsonServer) {
+                            cmdLine = '["npm", "start", "--", "--host", "0.0.0.0"]'
+                        } else if (pkgMeta.hasStart) {
+                            cmdLine = '["npm", "start"]'
+                        } else {
+                            cmdLine = "[\"node\", \"${pkgMeta.main}\"]"
+                        }
                         def generatedDockerfile = """\
 FROM node:22-alpine
 WORKDIR /app
@@ -408,13 +420,13 @@ COPY package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi
 COPY . .
 ENV NODE_ENV=production
-ENV PORT=5000
-EXPOSE 5000
+ENV PORT=${backendPort}
+EXPOSE ${backendPort}
 CMD ${cmdLine}
 """
                         dockerfilePath = "${buildCtx}/Dockerfile.ci"
                         writeFile(file: dockerfilePath, text: generatedDockerfile)
-                        env.DV_CONTAINER_PORT = '5000'
+                        env.DV_CONTAINER_PORT = backendPort
                     }
 
                     echo "Dockerfile     : ${dockerfilePath}"
