@@ -697,9 +697,11 @@ echo "DV_FINAL_PORT=\$FINAL_PORT"
                                     deployOut = sh(script: 'ssh -i "$EC2_SSH_KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$EC2_SSH_USER@$EC2_HOST" "bash -s" < .dv-deploy.sh', returnStdout: true)
                                 } else {
                                     bat '''@echo off
-ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "command -v aws >/dev/null 2>&1" || aws ecr get-login-password --region "%AWS_DEFAULT_REGION%" | ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "docker login --username AWS --password-stdin %ECR_REGISTRY%"
+copy /y "%EC2_SSH_KEY%" .dv-ssh-key >nul
+for /f "delims=" %%U in ('whoami') do icacls .dv-ssh-key /inheritance:r /grant:r "%%U:F" >nul
+ssh -i .dv-ssh-key -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "command -v aws >/dev/null 2>&1" || aws ecr get-login-password --region "%AWS_DEFAULT_REGION%" | ssh -i .dv-ssh-key -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "docker login --username AWS --password-stdin %ECR_REGISTRY%"
 '''
-                                    deployOut = bat(script: '@ssh -i "%EC2_SSH_KEY%" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "bash -s" < .dv-deploy.sh', returnStdout: true)
+                                    deployOut = bat(script: '@ssh -i .dv-ssh-key -o StrictHostKeyChecking=accept-new -o BatchMode=yes "%EC2_SSH_USER%@%EC2_HOST%" "bash -s" < .dv-deploy.sh', returnStdout: true)
                                 }
                                 echo deployOut
 
@@ -723,7 +725,7 @@ curl.exe -fsS --max-time 10 "${env.DV_DEPLOY_URL}/" >nul || (echo ERROR: EC2 loc
                             }
                         }
                     } finally {
-                        runCmd(isUnix() ? 'rm -f .dv-deploy.sh' : '@if exist .dv-deploy.sh del /q .dv-deploy.sh')
+                        runCmd(isUnix() ? 'rm -f .dv-deploy.sh' : '@if exist .dv-deploy.sh del /f /q .dv-deploy.sh & @if exist .dv-ssh-key del /f /q .dv-ssh-key')
                     }
                 }
             }
