@@ -136,7 +136,9 @@ def buildServiceDockerImage(Map svc) {
 }
 """
         writeFile(file: "${buildCtx}/nginx.ci.conf", text: nginxSpaConf)
-        def generatedDockerfile = """\
+        def generatedDockerfile
+        if (fileExists("${buildCtx}/package.json")) {
+            generatedDockerfile = """\
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package*.json ./
@@ -151,6 +153,16 @@ COPY nginx.ci.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 """
+        } else {
+            generatedDockerfile = """\
+FROM nginx:alpine
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY . /usr/share/nginx/html
+COPY nginx.ci.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+"""
+        }
         dockerfilePath = "${buildCtx}/Dockerfile.ci"
         writeFile(file: dockerfilePath, text: generatedDockerfile)
         containerPort = '80'
@@ -550,10 +562,10 @@ pipeline {
                     def rootMeta          = [hasBuild: false, hasStart: false, isFrontend: false, outputDir: 'dist', main: 'index.js']
 
                     dir(targetDir) {
-                        frontendSubdir    = fileExists('Frontend/package.json') ? 'Frontend'
-                                          : (fileExists('frontend/package.json') ? 'frontend' : '')
-                        backendSubdir     = fileExists('Backend/package.json')  ? 'Backend'
-                                          : (fileExists('backend/package.json')  ? 'backend'  : '')
+                        frontendSubdir    = (fileExists('Frontend/package.json') || fileExists('Frontend/Dockerfile') || fileExists('Frontend/index.html')) ? 'Frontend'
+                                          : ((fileExists('frontend/package.json') || fileExists('frontend/Dockerfile') || fileExists('frontend/index.html')) ? 'frontend' : '')
+                        backendSubdir     = (fileExists('Backend/package.json') || fileExists('Backend/Dockerfile')) ? 'Backend'
+                                          : ((fileExists('backend/package.json') || fileExists('backend/Dockerfile')) ? 'backend' : '')
                         hasFrontend       = (frontendSubdir != '')
                         hasBackend        = (backendSubdir != '')
                         hasRootPackage    = fileExists('package.json')
